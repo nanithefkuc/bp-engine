@@ -13,3 +13,9 @@ to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   hand-rolled `DecodeError` model.
 - Dependency wiring: `sgraph` (Tanner-graph topology) and `simdispatch` (SIMD
   backend selection), both pinned by revision; `rayon` optional and off.
+- Resident two-CSR message graphs built transactionally from `sgraph`
+  generators and explicit parity-check matrices.
+- Saturating `i8`, `i16`, and `f32` LLR representations with fixed-point
+  channel quantizers and known-bit sentinels.
+- Allocation-free flooding decoder with sum-product, normalized, offset, and
+  self-corrected min-sum single-parity updates and syndrome termination.

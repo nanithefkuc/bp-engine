@@ -2,8 +2,10 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
 
-use bp_engine::{GraphBuildScratch, MessageGraph};
-use sgraph::{Constant, Uniform};
+use bp_engine::{
+    Decoder, GraphBuildScratch, MessageGraph, Schedule, SingleParity,
+};
+use sgraph::{Constant, ExplicitMatrix, Uniform};
 
 struct CountingAllocator;
 
@@ -62,4 +64,32 @@ fn graph_build_allocates_only_final_arrays_after_warm_up() {
     let allocations = alloc_count() - start;
 
     assert_eq!(allocations, 4, "the two CSRs require exactly four arrays");
+}
+
+#[test]
+fn flooding_decode_allocates_nothing_after_construction() {
+    let matrix = ExplicitMatrix::new(
+        vec![0, 3, 6, 9],
+        vec![0, 1, 2, 2, 3, 4, 0, 4, 5],
+        6,
+    )
+    .unwrap();
+    let graph = MessageGraph::from_explicit(&matrix).unwrap();
+    let mut decoder = Decoder::new(
+        graph,
+        SingleParity::offset_min_sum(0.25),
+        Schedule::Flooding,
+        12,
+    )
+    .unwrap();
+    let channel = [1.5, -0.2, 0.7, 2.1, -0.8, 1.2];
+    decoder.decode(&channel).unwrap();
+
+    let start = alloc_count();
+    black_box(decoder.decode(black_box(&channel)).unwrap());
+    assert_eq!(
+        alloc_count() - start,
+        0,
+        "steady-state flooding decode allocated",
+    );
 }

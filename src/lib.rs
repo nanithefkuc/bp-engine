@@ -57,12 +57,19 @@
 extern crate alloc;
 
 pub mod error;
+pub mod decode;
+mod kernel;
 pub mod graph;
 pub mod llr;
 
+pub use crate::decode::{
+    CheckNode, Decoder, OMS_BETA_F32, OMS_BETA_I8, Outcome, Schedule,
+    SingleParity, SingleParityAlgorithm,
+};
 pub use crate::graph::{GraphBuildScratch, MessageGraph};
 pub use crate::llr::{
-    Llr, QuasiUniformQuantizer, UniformQuantizer, awgn_llr, bec_llr, bsc_llr,
+    I16_SCALE, I8_SCALE, Llr, QUASI_GROWTH, QUASI_THRESHOLD,
+    QuasiUniformQuantizer, UniformQuantizer, awgn_llr, bec_llr, bsc_llr,
 };
 
 pub use crate::error::DecodeError;
