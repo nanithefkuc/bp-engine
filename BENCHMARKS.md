@@ -163,6 +163,35 @@ and retains 16 (1.049x). V3's degree-2 cutoff reached 259.45 Melem/s versus
 16-byte vector. NEON and `simd128` retain only the degree-0/1 correctness guard;
 no corresponding hardware was available for host throughput measurements.
 
+## Vectorized check-state reduction
+
+An AVX2 candidate reduced 32 lane-local `(min1, min2)` pairs and sign parity,
+then merged those pairs to the scalar check state. A separate implementation
+was selected at degree 256 so ordinary LDPC degrees retained the existing
+scalar reduction.
+
+Command:
+
+```text
+taskset -c 2 env SIMD_BACKEND=v3 cargo bench --all-features --bench decode -- \
+  'forced-v3/(16|128|256)' --warm-up-time 1 --measurement-time 2 --sample-size 30
+```
+
+Control and candidate were alternated for three runs each; the table records
+the maximum central throughput estimate.
+
+| Degree | Existing reduction | AVX2 reduction candidate | Candidate change |
+| ---: | ---: | ---: | ---: |
+| 16 | 518.84 Melem/s | 451.63 Melem/s | -13.0% |
+| 128 | 1.222 Gelem/s | 948.01 Melem/s | -22.4% |
+| 256 | 1.336 Gelem/s | 2.224 Gelem/s | +66.5% |
+
+The degree-256 path wins substantially, but selecting it regressed the
+operational degree range even when the scalar reduction ran. No current
+consumer has degree-256 checks, so the candidate was reverted in full. A future
+high-degree consumer would need construction-time kernel selection, not another
+branch in every check update.
+
 ## Compressed check state
 
 Both twins perform the same two sweeps and differ only in the argmin field:
