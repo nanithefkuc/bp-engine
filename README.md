@@ -40,6 +40,8 @@ The binary decoder is implemented: resident two-CSR message graphs, flooding,
 row-layered, shuffled, and windowed schedules, sum-product and corrected
 min-sum checks, `f32`/`i8`/`i16` LLRs, and uniform/quasi-uniform channel
 quantization. Decoder state is reusable and allocation-free after construction.
+Flooding is the measured general-CSR default, and syndrome early termination
+checks every second iteration by default with a per-decoder cadence override.
 Runtime-dispatched integer kernels cover x86 SSE2/SSE4.1/AVX2, AArch64 NEON,
 and WebAssembly `simd128`, with a portable scalar fallback.
 

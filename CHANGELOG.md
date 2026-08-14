@@ -27,3 +27,6 @@ to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Runtime-dispatched `i8` message kernels for x86 SSE2/SSE4.1/AVX2, AArch64
   NEON, and WebAssembly `simd128`, with aligned neutral-padded storage and a
   scalar fallback.
+- Measured scalar/SIMD cutoffs, a packed compressed-check state, a flooding
+  general-CSR default, and configurable every-other-iteration syndrome checks,
+  with compiled A/B twins and recorded crossover benchmarks.

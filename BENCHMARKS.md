@@ -12,7 +12,9 @@ run in CI; throughput decisions require separate Criterion A/B measurements.
 - Commands:
   - `cargo test --test waterfall -- --nocapture`
   - `cargo test --test quantize -- --nocapture`
-  - `SIMD_BACKEND=<scalar|v2|v3> cargo bench --all-features --bench decode -- wifi-648-oms-i8/<backend> --warm-up-time 1 --measurement-time 3 --sample-size 40`
+  - `SIMD_BACKEND=<scalar|v1|v2|v3> cargo bench --all-features --bench decode -- <filter> --warm-up-time 1 --measurement-time <2|3> --sample-size <30|40>`
+  - Filters: `wifi-648-oms-i8`, `kernel-crossover`, `check-state-layout`,
+    `schedule-crossover`, and `syndrome-cadence`
 
 ## 802.11n rate-1/2 waterfall
 
@@ -100,17 +102,88 @@ the exact encoded vector there and the measurements above.
 Fixture: the IEEE 802.11n length-648, rate-1/2 graph, all-zero finite `i8`
 channel LLRs, OMS with `β = 1`, flooding, and ten iterations with early
 termination disabled. Throughput counts edge updates. Scalar, V2, and V3 were
-run in round-robin order three times; the table records the maximum Criterion
-central estimate for each key, as required by the measurement policy.
+run in round-robin order three times; every table in this section records the
+maximum Criterion central estimate for each key.
 
 | Backend | Lane bytes | Time | Throughput | Relative |
 | --- | ---: | ---: | ---: | ---: |
-| Scalar | 8 | 127.91 µs | 187.87 Melem/s | 1.000x |
-| V2 (SSE4.1) | 16 | 117.92 µs | 203.78 Melem/s | 1.085x |
-| V3 (AVX2) | 32 | 116.03 µs | 207.10 Melem/s | 1.102x |
+| Scalar | 8 | 106.50 µs | 225.64 Melem/s | 1.000x |
+| V2 (SSE4.1) | 16 | 94.859 µs | 253.32 Melem/s | 1.123x |
+| V3 (AVX2) | 32 | 92.619 µs | 259.45 Melem/s | 1.150x |
 
-The standard-code result is monotonic with lane width. Short check rows use the
-scalar reference because their degree is below one SIMD vector; the measured
-gain comes from stride-1 sentinel scans and the flooding variable sweep. The
-wide compressed-check benchmark remains in `benches/decode.rs` for future
-crossover tuning.
+The selected tuning does not regress the recorded pre-tuning gate:
+
+| Backend | Pre-tuning | Selected | Change |
+| --- | ---: | ---: | ---: |
+| Scalar | 187.87 Melem/s | 225.64 Melem/s | +20.1% |
+| V2 | 203.78 Melem/s | 253.32 Melem/s | +24.3% |
+| V3 | 207.10 Melem/s | 259.45 Melem/s | +25.3% |
+
+## Scalar-to-SIMD crossovers
+
+The scalar and forced-SIMD twins use identical input and output buffers. The
+forced twin bypasses only the production cutoff; byte-identical tests cover
+every degree through 129 under each forced x86 backend.
+
+| Backend | Boundary degree | Scalar | Forced SIMD | Relative | Selected cutoff |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| V1 (SSE2) | 16 | 507.21 Melem/s | 534.28 Melem/s | 1.053x | 16 |
+| V2 (SSE4.1) | 16 | 506.14 Melem/s | 577.72 Melem/s | 1.141x | 16 |
+| V3 (AVX2) | 2 | 104.53 Melem/s | 107.67 Melem/s | 1.030x | 2 |
+
+The isolated V2 kernel first showed a large win at degree 4, but applying that
+cutoff to the complete standard-code decode reached 241.56 Melem/s versus
+253.32 Melem/s with the degree-16 cutoff. The integrated result therefore wins
+and retains 16 (1.049x). V3's degree-2 cutoff reached 259.45 Melem/s versus
+257.09 Melem/s at the old degree-32 cutoff (1.009x). V1 begins at one complete
+16-byte vector. NEON and `simd128` retain only the degree-0/1 correctness guard;
+no corresponding hardware was available for host throughput measurements.
+
+## Compressed check state
+
+Both twins perform the same two sweeps and differ only in the argmin field:
+`usize` in the wide twin, `u32` in the selected packed state. Tests compare
+every output byte through degree 257.
+
+| Degree | Wide state | Packed state | Relative |
+| ---: | ---: | ---: | ---: |
+| 6 | 250.96 Melem/s | 279.08 Melem/s | 1.112x |
+| 64 | 804.96 Melem/s | 982.23 Melem/s | 1.220x |
+
+The packed state won at every sampled degree (`6`, `16`, `32`, `64`, `256`)
+and is the production representation.
+
+## Flooding-to-layered crossover
+
+Each frame performs ten iterations with early termination disabled. The QC
+fixture is the standard graph above; the unstructured fixture has the same
+variable/check counts and a deterministic irregular row layout. Layered uses
+the in-place posterior fast path; flooding remains the general-CSR default.
+
+| Backend | Graph | Flooding | Layered | Flooding / layered |
+| --- | --- | ---: | ---: | ---: |
+| V2 | 802.11n QC | 246.50 Melem/s | 149.18 Melem/s | 1.652x |
+| V2 | Unstructured 648 | 209.62 Melem/s | 123.94 Melem/s | 1.691x |
+| V3 | 802.11n QC | 257.57 Melem/s | 154.36 Melem/s | 1.669x |
+| V3 | Unstructured 648 | 209.21 Melem/s | 125.13 Melem/s | 1.672x |
+
+Layered still converges in fewer iterations on the behavioural fixture
+(21.125 versus 27.625 mean iterations), but that does not repay its lower
+per-iteration throughput on either measured graph shape. Callers may still
+select it when convergence on their code dominates.
+
+## Syndrome cadence
+
+The twin decodes two iterations of the standard graph. Both paths always check
+the final iteration; only the intermediate syndrome check differs. Tests freeze
+identical converged state and hard decisions.
+
+| Backend | Every iteration | Every other | Relative |
+| --- | ---: | ---: | ---: |
+| V2 | 75.667 µs | 71.354 µs | 1.060x |
+| V3 | 74.883 µs | 70.559 µs | 1.061x |
+
+The decoder therefore checks every second iteration by default. The public
+`set_syndrome_cadence` control retains per-code override and a cadence larger
+than the iteration budget remains safe because the final iteration is always
+checked.
