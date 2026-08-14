@@ -78,6 +78,14 @@ impl MessageGraph {
         self.check_var.get(edge as usize).copied()
     }
 
+    pub(crate) fn edge_check(&self, edge: u32) -> Option<u32> {
+        if edge >= self.edge_count() {
+            return None;
+        }
+        let boundary = self.check_ptr.partition_point(|&start| start <= edge);
+        u32::try_from(boundary - 1).ok()
+    }
+
     pub(crate) fn check_range(&self, check: u32) -> Option<Range<usize>> {
         let check = usize::try_from(check).ok()?;
         let end = *self.check_ptr.get(check.checked_add(1)?)? as usize;

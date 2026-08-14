@@ -79,6 +79,13 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
         for iteration in 1..=self.max_iterations {
             match self.schedule {
                 Schedule::Flooding => self.flooding_iteration(channel),
+                Schedule::Layered => {
+                    self.layered_iteration(channel, self.graph.check_count().max(1));
+                }
+                Schedule::Shuffled => self.shuffled_iteration(channel),
+                Schedule::LayeredWindow { span } => {
+                    self.layered_iteration(channel, span.max(1));
+                }
             }
             iterations = iteration;
             satisfied = count_satisfied(&self.graph, &self.check, &self.hard);
@@ -241,6 +248,156 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
             }
         }
     }
+
+    fn layered_iteration(&mut self, channel: &[L], span: u32) {
+        let mut window_start = 0u32;
+        while window_start < self.graph.check_count() {
+            let window_end = window_start
+                .saturating_add(span)
+                .min(self.graph.check_count());
+            for check in window_start..window_end {
+                let range = self.graph.check_range(check).expect("validated check");
+                for (position, edge_index) in range.clone().enumerate() {
+                    let edge = u32::try_from(edge_index).expect("validated edge");
+                    let variable = self.graph.edge_variable(edge).expect("validated edge");
+                    let edges = self
+                        .graph
+                        .variable_edges(variable)
+                        .expect("validated variable");
+                    let next = aggregate_variable(
+                        channel[usize::try_from(variable).expect("u32 variable fits usize")],
+                        edges,
+                        &self.check_message,
+                        Some(edge),
+                    );
+                    let previous = self.variable_message[edge_index];
+                    self.variable_message[edge_index] = if self.check.self_corrected()
+                        && previous != L::default()
+                        && next != L::default()
+                        && previous.is_negative() != next.is_negative()
+                    {
+                        L::default()
+                    } else {
+                        next
+                    };
+                    self.check_scratch[position] = self.variable_message[edge_index];
+                }
+
+                let degree = range.len();
+                self.check.update(&mut self.check_scratch[..degree]);
+                for (position, edge_index) in range.enumerate() {
+                    self.check_message[edge_index] = self.check_scratch[position];
+                    let edge = u32::try_from(edge_index).expect("validated edge");
+                    let variable = self.graph.edge_variable(edge).expect("validated edge");
+                    let variable_index =
+                        usize::try_from(variable).expect("u32 variable fits usize");
+                    let posterior = aggregate_variable(
+                        channel[variable_index],
+                        self.graph
+                            .variable_edges(variable)
+                            .expect("validated variable"),
+                        &self.check_message,
+                        None,
+                    );
+                    self.aposteriori[variable_index] = posterior;
+                    self.hard[variable_index] = u8::from(posterior.is_negative());
+                }
+            }
+            window_start = window_end;
+        }
+    }
+
+    fn shuffled_iteration(&mut self, channel: &[L]) {
+        for variable in 0..self.graph.variable_count() {
+            let variable_index = usize::try_from(variable).expect("u32 variable fits usize");
+            let edges = self
+                .graph
+                .variable_edges(variable)
+                .expect("validated variable");
+            for &edge in edges {
+                let edge_index = usize::try_from(edge).expect("u32 edge fits usize");
+                let next = aggregate_variable(
+                    channel[variable_index],
+                    edges,
+                    &self.check_message,
+                    Some(edge),
+                );
+                let previous = self.variable_message[edge_index];
+                self.variable_message[edge_index] = if self.check.self_corrected()
+                    && previous != L::default()
+                    && next != L::default()
+                    && previous.is_negative() != next.is_negative()
+                {
+                    L::default()
+                } else {
+                    next
+                };
+            }
+
+            for &edge in edges {
+                let check = self.graph.edge_check(edge).expect("validated edge");
+                let range = self.graph.check_range(check).expect("validated check");
+                let degree = range.len();
+                self.check_scratch[..degree]
+                    .copy_from_slice(&self.variable_message[range.clone()]);
+                self.check.update(&mut self.check_scratch[..degree]);
+                self.check_message[range.clone()]
+                    .copy_from_slice(&self.check_scratch[..degree]);
+
+                for affected_edge in range {
+                    let affected_edge =
+                        u32::try_from(affected_edge).expect("validated edge");
+                    let affected = self
+                        .graph
+                        .edge_variable(affected_edge)
+                        .expect("validated edge");
+                    let affected_index =
+                        usize::try_from(affected).expect("u32 variable fits usize");
+                    let posterior = aggregate_variable(
+                        channel[affected_index],
+                        self.graph
+                            .variable_edges(affected)
+                            .expect("validated variable"),
+                        &self.check_message,
+                        None,
+                    );
+                    self.aposteriori[affected_index] = posterior;
+                    self.hard[affected_index] = u8::from(posterior.is_negative());
+                }
+            }
+        }
+    }
+}
+
+fn aggregate_variable<L: Llr>(
+    channel: L,
+    edges: &[u32],
+    check_message: &[L],
+    excluded: Option<u32>,
+) -> L {
+    let mut finite = if channel.is_infinite() {
+        L::default()
+    } else {
+        channel
+    };
+    let mut positive = usize::from(channel.is_infinite() && !channel.is_negative());
+    let mut negative = usize::from(channel.is_infinite() && channel.is_negative());
+    for &edge in edges {
+        if excluded == Some(edge) {
+            continue;
+        }
+        let value = check_message[usize::try_from(edge).expect("u32 edge fits usize")];
+        if value.is_infinite() {
+            if value.is_negative() {
+                negative += 1;
+            } else {
+                positive += 1;
+            }
+        } else {
+            finite = finite.saturating_add(value);
+        }
+    }
+    combine_infinite(positive, negative, finite)
 }
 
 fn combine_infinite<L: Llr>(positive: usize, negative: usize, finite: L) -> L {

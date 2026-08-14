@@ -67,7 +67,7 @@ fn graph_build_allocates_only_final_arrays_after_warm_up() {
 }
 
 #[test]
-fn flooding_decode_allocates_nothing_after_construction() {
+fn every_schedule_allocates_nothing_after_construction() {
     let matrix = ExplicitMatrix::new(
         vec![0, 3, 6, 9],
         vec![0, 1, 2, 2, 3, 4, 0, 4, 5],
@@ -75,21 +75,28 @@ fn flooding_decode_allocates_nothing_after_construction() {
     )
     .unwrap();
     let graph = MessageGraph::from_explicit(&matrix).unwrap();
-    let mut decoder = Decoder::new(
-        graph,
-        SingleParity::offset_min_sum(0.25),
-        Schedule::Flooding,
-        12,
-    )
-    .unwrap();
     let channel = [1.5, -0.2, 0.7, 2.1, -0.8, 1.2];
-    decoder.decode(&channel).unwrap();
+    for schedule in [
+        Schedule::Flooding,
+        Schedule::Layered,
+        Schedule::Shuffled,
+        Schedule::LayeredWindow { span: 2 },
+    ] {
+        let mut decoder = Decoder::new(
+            graph.clone(),
+            SingleParity::offset_min_sum(0.25),
+            schedule,
+            12,
+        )
+        .unwrap();
+        decoder.decode(&channel).unwrap();
 
-    let start = alloc_count();
-    black_box(decoder.decode(black_box(&channel)).unwrap());
-    assert_eq!(
-        alloc_count() - start,
-        0,
-        "steady-state flooding decode allocated",
-    );
+        let start = alloc_count();
+        black_box(decoder.decode(black_box(&channel)).unwrap());
+        assert_eq!(
+            alloc_count() - start,
+            0,
+            "steady-state {schedule:?} decode allocated",
+        );
+    }
 }

@@ -19,3 +19,5 @@ to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   channel quantizers and known-bit sentinels.
 - Allocation-free flooding decoder with sum-product, normalized, offset, and
   self-corrected min-sum single-parity updates and syndrome termination.
+- Row-layered, shuffled, and sliding-window schedules with in-place posterior
+  updates and allocation-free reusable state.

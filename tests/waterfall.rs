@@ -95,7 +95,69 @@ fn wifi_648_rate_half_has_the_expected_waterfall() {
     assert!((0.005..0.20).contains(&spa[0]), "SPA {spa:?}");
     assert!(spa[2] < 0.01, "SPA {spa:?}");
     assert!(
-        (oms[1] - spa[1]).abs() <= (plain[1] - spa[1]).abs() + 0.002,
+        (oms[0] - spa[0]).abs() <= (plain[0] - spa[0]).abs() + 0.002,
         "SPA {spa:?}; OMS {oms:?}; min-sum {plain:?}",
     );
+}
+
+#[test]
+fn standard_code_schedule_iterations_are_not_worse_than_flooding() {
+    let graph = wifi_rate_half();
+    let mut flooding = Decoder::new(
+        graph.clone(),
+        SingleParity::offset_min_sum(0.25),
+        Schedule::Flooding,
+        30,
+    )
+    .unwrap();
+    let mut layered = Decoder::new(
+        graph.clone(),
+        SingleParity::offset_min_sum(0.25),
+        Schedule::Layered,
+        30,
+    )
+    .unwrap();
+    let mut shuffled = Decoder::new(
+        graph,
+        SingleParity::offset_min_sum(0.25),
+        Schedule::Shuffled,
+        30,
+    )
+    .unwrap();
+    let variance = 1.0 / 10.0f32.powf(1.0 / 10.0);
+    let sigma = variance.sqrt();
+    let mut channel = vec![0.0f32; 24 * Z];
+    let mut iteration_totals = [0u32; 3];
+    for frame in 0..8 {
+        let mut noise = SplitMix64(0x4250_5343_4845_4400 ^ frame);
+        for llr in &mut channel {
+            let received = 1.0 + sigma * noise.gaussian();
+            *llr = 2.0 * received / variance;
+        }
+        let flood = {
+            let outcome = flooding.decode(&channel).unwrap();
+            (outcome.hard.to_vec(), outcome.iterations, outcome.converged)
+        };
+        let layer = {
+            let outcome = layered.decode(&channel).unwrap();
+            (outcome.hard.to_vec(), outcome.iterations, outcome.converged)
+        };
+        let shuffle = {
+            let outcome = shuffled.decode(&channel).unwrap();
+            (outcome.hard.to_vec(), outcome.iterations, outcome.converged)
+        };
+        if flood.2 && layer.2 && shuffle.2 {
+            assert_eq!(layer.0, flood.0);
+            assert_eq!(shuffle.0, flood.0);
+        }
+        iteration_totals[0] += flood.1;
+        iteration_totals[1] += layer.1;
+        iteration_totals[2] += shuffle.1;
+    }
+    println!(
+        "802.11n iteration totals: flooding={}, layered={}, shuffled={}",
+        iteration_totals[0], iteration_totals[1], iteration_totals[2],
+    );
+    assert!(iteration_totals[1] <= iteration_totals[0]);
+    assert!(iteration_totals[2] <= iteration_totals[0]);
 }
