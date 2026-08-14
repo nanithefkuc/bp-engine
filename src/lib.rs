@@ -1,0 +1,61 @@
+//! # Belief Propagation
+//!
+//! Soft-decision, iterative message-passing decoding over a Tanner graph. The
+//! shared decoder that low-density and lattice codes (`gldpc`, `gldlc`,
+//! `sc-ldpc`) keep re-implementing: channel log-likelihood ratios in,
+//! variable-node and check-node updates run to a schedule, a-posteriori LLRs
+//! and hard decisions out.
+//!
+//! `bp-engine` is a soft-decision decoder, not a codec and not a graph. It
+//! receives a Tanner-graph adjacency and a vector of channel log-likelihood
+//! ratios, runs iterative message passing to a schedule, and returns
+//! a-posteriori LLRs and hard decisions. Graph topology, neighbour generation,
+//! and hard-decision erasure peeling belong to [`sgraph`]; field arithmetic and
+//! packed-buffer kernels belong to `fgf`; dense and hybrid linear algebra
+//! belong to `gfm`; wire formats, matrix design, degree distributions,
+//! puncturing, and codec shells belong to consumers. This crate owns the
+//! message-passing schedules and the LLR/message-buffer SIMD kernels, and
+//! nothing else.
+//!
+//! [`sgraph`]: https://github.com/nanithefkuc/sgraph
+//!
+//! ## Status
+//!
+//! Greenfield. Today the crate carries the scope boundary, the lint posture,
+//! and the error model; the decoding API surface is not yet built and lands
+//! incrementally, with no algorithm exposed before the oracle that checks it.
+//!
+//! ## Feature flags
+//!
+//! - `std` (default) — `simdispatch` runtime CPU detection and its
+//!   process-wide backend cache. Without it the crate is `no_std` + `alloc`.
+//! - `simd` (default, implies `std`) — the crate's runtime-dispatched LLR
+//!   message-passing kernels. Without it, portable scalar.
+//! - `parallel` — frame-axis (batched-codeword) parallelism via `rayon`. Off
+//!   by default.
+//! - `internals` — unstable implementation APIs, exempt from this crate's
+//!   compatibility guarantees.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+// Kernel-owner lint posture (matching `butterfly-fft`): this crate carries its
+// own `#[target_feature]` LLR kernels, so `unsafe` is warned, not forbidden,
+// and every unsafe operation inside an unsafe fn must be explicit.
+#![warn(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![warn(missing_docs, missing_debug_implementations)]
+#![warn(clippy::pedantic)]
+#![allow(
+    // Arch intrinsics are imported wholesale by universal convention across the
+    // per-backend kernel modules; naming each one would be unmaintainable.
+    clippy::wildcard_imports,
+    clippy::inline_always,
+    clippy::module_name_repetitions
+)]
+
+// Message and adjacency buffers allocate; the std-less configuration still
+// needs `Vec`.
+extern crate alloc;
+
+pub mod error;
+
+pub use crate::error::DecodeError;
