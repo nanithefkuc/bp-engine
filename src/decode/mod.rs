@@ -6,7 +6,8 @@ mod outcome;
 mod schedule;
 mod syndrome;
 pub use check::{
-    CheckNode, OMS_BETA_F32, OMS_BETA_I8, SingleParity, SingleParityAlgorithm,
+    CheckNode, OMS_BETA_F32, OMS_BETA_I16, OMS_BETA_I8, SingleParity,
+    SingleParityAlgorithm,
 };
 pub use decoder::Decoder;
 pub use outcome::Outcome;

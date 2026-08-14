@@ -21,9 +21,9 @@
 //!
 //! ## Status
 //!
-//! Greenfield. Today the crate carries the scope boundary, the lint posture,
-//! and the error model; the decoding API surface is not yet built and lands
-//! incrementally, with no algorithm exposed before the oracle that checks it.
+//! Binary message passing is implemented with portable scalar kernels:
+//! sum-product and corrected min-sum checks, fixed-point and floating LLRs, and
+//! flooding, layered, shuffled, and windowed schedules.
 //!
 //! ## Feature flags
 //!
@@ -63,8 +63,8 @@ pub mod graph;
 pub mod llr;
 
 pub use crate::decode::{
-    CheckNode, Decoder, OMS_BETA_F32, OMS_BETA_I8, Outcome, Schedule,
-    SingleParity, SingleParityAlgorithm,
+    CheckNode, Decoder, OMS_BETA_F32, OMS_BETA_I16, OMS_BETA_I8, Outcome,
+    Schedule, SingleParity, SingleParityAlgorithm,
 };
 pub use crate::graph::{GraphBuildScratch, MessageGraph};
 pub use crate::llr::{

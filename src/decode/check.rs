@@ -6,6 +6,8 @@ use core::fmt::Debug;
 
 /// Frozen offset for the default `i8` offset-min-sum decoder.
 pub const OMS_BETA_I8: f32 = 1.0;
+/// Frozen offset for the default `i16` offset-min-sum decoder.
+pub const OMS_BETA_I16: f32 = 64.0;
 /// Frozen real-domain offset for the default `f32` offset-min-sum decoder.
 pub const OMS_BETA_F32: f32 = 0.25;
 

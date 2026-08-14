@@ -36,11 +36,12 @@ constructs the code whose graph it decodes.
 
 ## Status
 
-Greenfield. Today the crate carries the scope boundary described above, the
-kernel-owner lint posture, and the error model; the decoding surface — the
-resident message graph, the schedules, and the SIMD message-passing kernels —
-is not yet built. The crate deliberately claims no algorithm before the oracle
-that checks it exists.
+The binary decoder is implemented: resident two-CSR message graphs, flooding,
+row-layered, shuffled, and windowed schedules, sum-product and corrected
+min-sum checks, `f32`/`i8`/`i16` LLRs, and uniform/quasi-uniform channel
+quantization. Decoder state is reusable and allocation-free after construction.
+The architecture-specific SIMD kernels are not yet implemented; all current
+message updates use the portable scalar reference.
 
 ## Usage
 
@@ -57,12 +58,33 @@ formats, so a floating dependency is a format-break risk.
 bp-engine = { git = "https://github.com/nanithefkuc/bp-engine" }
 ```
 
+```rust
+use bp_engine::{Decoder, MessageGraph, Schedule, SingleParity};
+use sgraph::ExplicitMatrix;
+
+let parity = ExplicitMatrix::new(
+    vec![0, 3, 6],
+    vec![0, 1, 2, 2, 3, 4],
+    5,
+)?;
+let graph = MessageGraph::from_explicit(&parity)?;
+let mut decoder = Decoder::new(
+    graph,
+    SingleParity::offset_min_sum(0.25),
+    Schedule::Layered,
+    20,
+)?;
+let outcome = decoder.decode(&[1.4, -0.2, 0.8, 1.7, 0.9])?;
+println!("converged: {}, hard bits: {:?}", outcome.converged, outcome.hard);
+# Ok::<(), bp_engine::DecodeError>(())
+```
+
 ### Features
 
 | Feature | Result |
 | --- | --- |
 | `std` (default) | `simdispatch` runtime CPU detection and its process-wide backend cache |
-| `simd` (default, implies `std`) | the crate's runtime-dispatched LLR message-passing kernels |
+| `simd` (default, implies `std`) | SIMD-capable dependency configuration; decoder updates currently remain scalar |
 | `parallel` | frame-axis (batched-codeword) parallelism via `rayon`; off by default |
 | `--no-default-features` | `no_std` + `alloc`, portable scalar kernels |
 | `internals` | unstable implementation APIs, exempt from compatibility guarantees |
@@ -70,7 +92,7 @@ bp-engine = { git = "https://github.com/nanithefkuc/bp-engine" }
 ## Building
 
 `bp-engine` builds on stable Rust (edition 2024, MSRV 1.89) with no extra
-tooling or target-feature flags — its SIMD kernels are selected at runtime:
+tooling or target-feature flags:
 
 ```sh
 cargo build                        # default: std + simd

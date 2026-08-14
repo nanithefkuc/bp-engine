@@ -21,3 +21,6 @@ to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   self-corrected min-sum single-parity updates and syndrome termination.
 - Row-layered, shuffled, and sliding-window schedules with in-place posterior
   updates and allocation-free reusable state.
+- Frozen uniform and quasi-uniform `i8`/`i16` quantization policies, including
+  representation-specific OMS offsets and executable inter-representation
+  fixtures.
