@@ -73,21 +73,25 @@ impl<T: Copy + Default + PartialEq> AlignedBuffer<T> {
         })
     }
 
+    #[cfg(feature = "internals")]
     #[inline]
     pub(crate) const fn alignment(&self) -> usize {
         self.alignment
     }
 
+    #[cfg(feature = "internals")]
     #[inline]
     pub(crate) const fn padded_len(&self) -> usize {
         self.padded_len
     }
 
+    #[cfg(feature = "internals")]
     #[inline]
     pub(crate) fn is_aligned(&self) -> bool {
         self.pointer.as_ptr().addr().is_multiple_of(self.alignment)
     }
 
+    #[cfg(feature = "internals")]
     #[inline]
     pub(crate) fn padding_is_neutral(&self) -> bool {
         self.padded_slice()[self.logical_len..]

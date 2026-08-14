@@ -50,6 +50,7 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 [[bench]]
 name = "decode"
 harness = false
+required-features = ["internals"]
 
 [profile.bench]
 lto = "thin"

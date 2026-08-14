@@ -14,11 +14,15 @@ mod wasm;
 mod x86;
 
 pub(crate) use layout::AlignedBuffer;
+#[cfg(not(feature = "internals"))]
+use simdispatch::Backend;
+#[cfg(feature = "internals")]
 pub use simdispatch::{Backend, ParseBackendError};
 
 #[cfg(feature = "simd")]
 use simdispatch::Selection;
 
+#[cfg(any(feature = "simd", feature = "internals"))]
 /// SIMD tiers implemented by the binary LLR kernels.
 pub const BP_ENGINE_TIERS: &[Backend] = &[
     Backend::V3,
