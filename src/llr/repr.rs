@@ -34,10 +34,13 @@ pub trait Llr: Copy + Default + Debug + PartialEq + Send + Sync + 'static {
     /// Whether this is either known-bit sentinel.
     #[must_use]
     fn is_infinite(self) -> bool;
+    /// Apply the representation's min-sum kernel in place.
+    #[doc(hidden)]
+    fn min_sum_update(inbox: &mut [Self], normalization: f32, offset: f32);
 }
 
 macro_rules! impl_integer_llr {
-    ($ty:ty, $max:expr, $infinity:expr) => {
+    ($ty:ty, $max:expr, $infinity:expr, $update:expr) => {
         impl Llr for $ty {
             const MAX: Self = $max;
             const INFINITY: Self = $infinity;
@@ -106,14 +109,19 @@ macro_rules! impl_integer_llr {
             fn is_infinite(self) -> bool {
                 self == Self::INFINITY || self == -Self::INFINITY
             }
+
+            #[inline]
+            fn min_sum_update(inbox: &mut [Self], normalization: f32, offset: f32) {
+                ($update)(inbox, normalization, offset);
+            }
         }
     };
 }
 
 // Six finite bits plus sign; ±127 remain distinguishable known-bit sentinels.
-impl_integer_llr!(i8, 63, 127);
+impl_integer_llr!(i8, 63, 127, crate::kernel::min_sum_i8);
 // Fourteen finite bits plus sign; ±32767 remain known-bit sentinels.
-impl_integer_llr!(i16, 16_383, 32_767);
+impl_integer_llr!(i16, 16_383, 32_767, crate::kernel::scalar::min_sum::<i16>);
 
 impl Llr for f32 {
     const MAX: Self = 1.0e6;
@@ -169,5 +177,10 @@ impl Llr for f32 {
     #[inline]
     fn is_infinite(self) -> bool {
         self.is_infinite()
+    }
+
+    #[inline]
+    fn min_sum_update(inbox: &mut [Self], normalization: f32, offset: f32) {
+        crate::kernel::scalar::min_sum(inbox, normalization, offset);
     }
 }

@@ -2,6 +2,80 @@
 
 use crate::Llr;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct I8CheckState {
+    pub(crate) minimum: u8,
+    pub(crate) second: u8,
+    pub(crate) minimum_index: usize,
+    pub(crate) negative_parity: bool,
+}
+
+pub(crate) fn i8_check_state(inbox: &[i8]) -> I8CheckState {
+    let mut minimum = u8::MAX;
+    let mut second = u8::MAX;
+    let mut minimum_index = 0usize;
+    let mut negative_parity = false;
+    for (index, &value) in inbox.iter().enumerate() {
+        negative_parity ^= value < 0;
+        let magnitude = value.unsigned_abs();
+        if magnitude < minimum {
+            second = minimum;
+            minimum = magnitude;
+            minimum_index = index;
+        } else if magnitude < second {
+            second = magnitude;
+        }
+    }
+    I8CheckState {
+        minimum,
+        second,
+        minimum_index,
+        negative_parity,
+    }
+}
+
+pub(crate) fn adjusted_i8_magnitude(source: u8, normalization: f32, offset: f32) -> i8 {
+    if source == 127 {
+        return 127;
+    }
+    let magnitude =
+        ((f32::from(source) - offset).max(0.0) * normalization).min(f32::from(<i8 as Llr>::MAX));
+    <i8 as Llr>::from_f32(magnitude)
+}
+
+pub(crate) fn write_i8_from_state(
+    inbox: &mut [i8],
+    start: usize,
+    state: I8CheckState,
+    normalization: f32,
+    offset: f32,
+) {
+    let minimum = adjusted_i8_magnitude(state.minimum, normalization, offset);
+    let second = adjusted_i8_magnitude(state.second, normalization, offset);
+    for (relative, output) in inbox.iter_mut().enumerate() {
+        let magnitude = if start + relative == state.minimum_index {
+            second
+        } else {
+            minimum
+        };
+        let negative = state.negative_parity ^ output.is_negative();
+        *output = if negative { -magnitude } else { magnitude };
+    }
+}
+
+/// Portable `i8` compressed min-sum reference.
+pub fn min_sum_i8(inbox: &mut [i8], normalization: f32, offset: f32) {
+    if inbox.is_empty() {
+        return;
+    }
+    if inbox.len() == 1 {
+        inbox[0] = <i8 as Llr>::INFINITY;
+        return;
+    }
+    let state = i8_check_state(inbox);
+    write_i8_from_state(inbox, 0, state, normalization, offset);
+}
+
 pub(crate) fn min_sum<L: Llr>(inbox: &mut [L], normalization: f32, offset: f32) {
     if inbox.is_empty() {
         return;

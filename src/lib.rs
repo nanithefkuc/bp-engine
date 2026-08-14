@@ -59,6 +59,9 @@ extern crate alloc;
 pub mod decode;
 pub mod error;
 pub mod graph;
+#[cfg(feature = "internals")]
+pub mod kernel;
+#[cfg(not(feature = "internals"))]
 mod kernel;
 pub mod llr;
 

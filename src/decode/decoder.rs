@@ -2,6 +2,7 @@
 
 use super::syndrome::count_satisfied;
 use super::{CheckNode, Outcome, Schedule};
+use crate::kernel::{self, AlignedBuffer};
 use crate::{DecodeError, Llr, MessageGraph};
 use alloc::boxed::Box;
 use alloc::vec;
@@ -10,11 +11,11 @@ use alloc::vec;
 #[derive(Debug)]
 pub struct Decoder<L: Llr, C: CheckNode<L>> {
     graph: MessageGraph,
-    check_message: Box<[L]>,
-    variable_message: Box<[L]>,
-    aposteriori: Box<[L]>,
+    check_message: AlignedBuffer<L>,
+    variable_message: AlignedBuffer<L>,
+    aposteriori: AlignedBuffer<L>,
     hard: Box<[u8]>,
-    check_scratch: Box<[L]>,
+    check_scratch: AlignedBuffer<L>,
     check: C,
     schedule: Schedule,
     max_iterations: u32,
@@ -43,14 +44,15 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
         checked_elements::<L>(edges)?;
         checked_elements::<L>(variables)?;
         checked_elements::<L>(check_degree)?;
+        let alignment = kernel::backend().lane_bytes();
 
         Ok(Self {
             graph,
-            check_message: vec![L::default(); edges].into_boxed_slice(),
-            variable_message: vec![L::default(); edges].into_boxed_slice(),
-            aposteriori: vec![L::default(); variables].into_boxed_slice(),
+            check_message: AlignedBuffer::new(edges, alignment)?,
+            variable_message: AlignedBuffer::new(edges, alignment)?,
+            aposteriori: AlignedBuffer::new(variables, alignment)?,
             hard: vec![0u8; variables].into_boxed_slice(),
-            check_scratch: vec![L::default(); check_degree].into_boxed_slice(),
+            check_scratch: AlignedBuffer::new(check_degree, alignment)?,
             check,
             schedule,
             max_iterations,
@@ -166,6 +168,59 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
     #[must_use]
     pub fn hard_decisions(&self) -> &[u8] {
         &self.hard
+    }
+
+    /// Alignment of resident LLR buffers.
+    #[cfg(feature = "internals")]
+    #[must_use]
+    pub fn message_alignment(&self) -> usize {
+        self.check_message.alignment()
+    }
+
+    /// Whether every resident LLR buffer starts at the selected lane alignment.
+    #[cfg(feature = "internals")]
+    #[must_use]
+    pub fn message_buffers_are_aligned(&self) -> bool {
+        self.check_message.is_aligned()
+            && self.variable_message.is_aligned()
+            && self.aposteriori.is_aligned()
+            && self.check_scratch.is_aligned()
+    }
+
+    /// Whether every lane-padding element retains its neutral value.
+    #[cfg(feature = "internals")]
+    #[must_use]
+    pub fn message_padding_is_neutral(&self) -> bool {
+        self.check_message.padding_is_neutral()
+            && self.variable_message.padding_is_neutral()
+            && self.aposteriori.padding_is_neutral()
+            && self.check_scratch.padding_is_neutral()
+    }
+
+    /// Physical padded lengths of check, variable, posterior, and row scratch.
+    #[cfg(feature = "internals")]
+    #[must_use]
+    pub fn message_padded_lengths(&self) -> [usize; 4] {
+        [
+            self.check_message.padded_len(),
+            self.variable_message.padded_len(),
+            self.aposteriori.padded_len(),
+            self.check_scratch.padded_len(),
+        ]
+    }
+
+    /// Most recent check-to-variable edge messages.
+    #[cfg(feature = "internals")]
+    #[must_use]
+    pub fn check_messages(&self) -> &[L] {
+        &self.check_message
+    }
+
+    /// Most recent variable-to-check edge messages.
+    #[cfg(feature = "internals")]
+    #[must_use]
+    pub fn variable_messages(&self) -> &[L] {
+        &self.variable_message
     }
 
     fn initialize(&mut self, channel: &[L]) {

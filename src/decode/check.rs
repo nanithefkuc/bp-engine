@@ -136,13 +136,13 @@ impl<L: Llr> CheckNode<L> for SingleParity {
     fn update(&self, inbox: &mut [L]) {
         match self.algorithm {
             SingleParityAlgorithm::SumProduct => scalar::sum_product(inbox),
-            SingleParityAlgorithm::MinSum => scalar::min_sum(inbox, 1.0, 0.0),
+            SingleParityAlgorithm::MinSum => L::min_sum_update(inbox, 1.0, 0.0),
             SingleParityAlgorithm::NormalizedMinSum { alpha } => {
-                scalar::min_sum(inbox, alpha, 0.0);
+                L::min_sum_update(inbox, alpha, 0.0);
             }
             SingleParityAlgorithm::OffsetMinSum { beta }
             | SingleParityAlgorithm::SelfCorrectedMinSum { beta } => {
-                scalar::min_sum(inbox, 1.0, beta);
+                L::min_sum_update(inbox, 1.0, beta);
             }
         }
     }
