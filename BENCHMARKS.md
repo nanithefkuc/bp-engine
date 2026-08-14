@@ -12,6 +12,7 @@ run in CI; throughput decisions require separate Criterion A/B measurements.
 - Commands:
   - `cargo test --test waterfall -- --nocapture`
   - `cargo test --test quantize -- --nocapture`
+  - `SIMD_BACKEND=<scalar|v2|v3> cargo bench --all-features --bench decode -- wifi-648-oms-i8/<backend> --warm-up-time 1 --measurement-time 3 --sample-size 40`
 
 ## 802.11n rate-1/2 waterfall
 
@@ -93,3 +94,23 @@ below uniform FER on this stress distribution.
 
 `tests/quantize.rs` is the executable fixture. A policy change must update both
 the exact encoded vector there and the measurements above.
+
+## SIMD throughput
+
+Fixture: the IEEE 802.11n length-648, rate-1/2 graph, all-zero finite `i8`
+channel LLRs, OMS with `β = 1`, flooding, and ten iterations with early
+termination disabled. Throughput counts edge updates. Scalar, V2, and V3 were
+run in round-robin order three times; the table records the maximum Criterion
+central estimate for each key, as required by the measurement policy.
+
+| Backend | Lane bytes | Time | Throughput | Relative |
+| --- | ---: | ---: | ---: | ---: |
+| Scalar | 8 | 127.91 µs | 187.87 Melem/s | 1.000x |
+| V2 (SSE4.1) | 16 | 117.92 µs | 203.78 Melem/s | 1.085x |
+| V3 (AVX2) | 32 | 116.03 µs | 207.10 Melem/s | 1.102x |
+
+The standard-code result is monotonic with lane width. Short check rows use the
+scalar reference because their degree is below one SIMD vector; the measured
+gain comes from stride-1 sentinel scans and the flooding variable sweep. The
+wide compressed-check benchmark remains in `benches/decode.rs` for future
+crossover tuning.

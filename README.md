@@ -40,8 +40,8 @@ The binary decoder is implemented: resident two-CSR message graphs, flooding,
 row-layered, shuffled, and windowed schedules, sum-product and corrected
 min-sum checks, `f32`/`i8`/`i16` LLRs, and uniform/quasi-uniform channel
 quantization. Decoder state is reusable and allocation-free after construction.
-The architecture-specific SIMD kernels are not yet implemented; all current
-message updates use the portable scalar reference.
+Runtime-dispatched integer kernels cover x86 SSE2/SSE4.1/AVX2, AArch64 NEON,
+and WebAssembly `simd128`, with a portable scalar fallback.
 
 ## Usage
 
@@ -85,7 +85,7 @@ println!("converged: {}, hard bits: {:?}", outcome.converged, outcome.hard);
 | Feature | Result |
 | --- | --- |
 | `std` (default) | `simdispatch` runtime CPU detection and its process-wide backend cache |
-| `simd` (default, implies `std`) | SIMD-capable dependency configuration; decoder updates currently remain scalar |
+| `simd` (default, implies `std`) | Runtime-dispatched integer message kernels selected by `simdispatch` |
 | `parallel` | frame-axis (batched-codeword) parallelism via `rayon`; off by default |
 | `--no-default-features` | `no_std` + `alloc`, portable scalar kernels |
 | `internals` | unstable implementation APIs, exempt from compatibility guarantees |

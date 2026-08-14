@@ -24,3 +24,6 @@ to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Frozen uniform and quasi-uniform `i8`/`i16` quantization policies, including
   representation-specific OMS offsets and executable inter-representation
   fixtures.
+- Runtime-dispatched `i8` message kernels for x86 SSE2/SSE4.1/AVX2, AArch64
+  NEON, and WebAssembly `simd128`, with aligned neutral-padded storage and a
+  scalar fallback.
