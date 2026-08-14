@@ -6,6 +6,7 @@
 //! worse than the boilerplate.
 
 use core::fmt;
+use sgraph::GraphError;
 
 /// A belief-propagation decode could not be set up or run.
 ///
@@ -16,6 +17,11 @@ use core::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DecodeError {
+    /// The topology generator rejected a row or emitted invalid adjacency.
+    Graph {
+        /// Original graph-domain error.
+        source: GraphError,
+    },
     /// The channel LLR vector length does not match the graph's variable count.
     LlrLenMismatch {
         /// Length the caller supplied.
@@ -35,6 +41,7 @@ pub enum DecodeError {
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Graph { source } => write!(f, "message graph construction failed: {source}"),
             Self::LlrLenMismatch { got, expected } => write!(
                 f,
                 "channel LLR length {got} does not match graph variable count {expected}"

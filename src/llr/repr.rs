@@ -1,0 +1,161 @@
+//! Scalar LLR representations.
+
+use core::fmt::Debug;
+
+/// Arithmetic required by the binary message-passing engine.
+///
+/// Fixed-point implementations reserve a value beyond [`MAX`](Self::MAX) as a
+/// sticky known-bit sentinel. Ordinary arithmetic saturates at `±MAX`; the
+/// sentinel propagates unless opposite known values cancel.
+pub trait Llr: Copy + Default + Debug + PartialEq + Send + Sync + 'static {
+    /// Largest finite message magnitude.
+    const MAX: Self;
+    /// Positive known-zero sentinel. Its negation is a known one.
+    const INFINITY: Self;
+
+    /// Convert a real LLR into this representation, rounding and saturating.
+    fn from_f32(value: f32) -> Self;
+    /// Convert this representation to a real LLR.
+    fn to_f32(self) -> f32;
+    /// Saturating addition with sticky known-bit sentinels.
+    fn saturating_add(self, rhs: Self) -> Self;
+    /// Saturating subtraction with sticky known-bit sentinels.
+    fn saturating_sub(self, rhs: Self) -> Self;
+    /// Absolute magnitude, preserving the known-bit sentinel.
+    fn abs(self) -> Self;
+    /// Whether the represented LLR has negative sign.
+    fn is_negative(self) -> bool;
+    /// Whether this is either known-bit sentinel.
+    fn is_infinite(self) -> bool;
+}
+
+macro_rules! impl_integer_llr {
+    ($ty:ty, $max:expr, $infinity:expr) => {
+        impl Llr for $ty {
+            const MAX: Self = $max;
+            const INFINITY: Self = $infinity;
+
+            #[inline]
+            fn from_f32(value: f32) -> Self {
+                if value.is_nan() {
+                    return 0;
+                }
+                if value == f32::INFINITY {
+                    return Self::INFINITY;
+                }
+                if value == f32::NEG_INFINITY {
+                    return -Self::INFINITY;
+                }
+                value.round().clamp(-($max as f32), $max as f32) as Self
+            }
+
+            #[inline]
+            fn to_f32(self) -> f32 {
+                if self == Self::INFINITY {
+                    f32::INFINITY
+                } else if self == -Self::INFINITY {
+                    f32::NEG_INFINITY
+                } else {
+                    self as f32
+                }
+            }
+
+            #[inline]
+            fn saturating_add(self, rhs: Self) -> Self {
+                match (self, rhs) {
+                    (x, y) if x == Self::INFINITY && y == -Self::INFINITY => 0,
+                    (x, y) if x == -Self::INFINITY && y == Self::INFINITY => 0,
+                    (x, _) if x == Self::INFINITY || x == -Self::INFINITY => x,
+                    (_, y) if y == Self::INFINITY || y == -Self::INFINITY => y,
+                    _ => self.saturating_add(rhs).clamp(-($max), $max),
+                }
+            }
+
+            #[inline]
+            fn saturating_sub(self, rhs: Self) -> Self {
+                if rhs == Self::INFINITY {
+                    return <Self as Llr>::saturating_add(self, -Self::INFINITY);
+                }
+                if rhs == -Self::INFINITY {
+                    return <Self as Llr>::saturating_add(self, Self::INFINITY);
+                }
+                <Self as Llr>::saturating_add(self, -rhs)
+            }
+
+            #[inline]
+            fn abs(self) -> Self {
+                self.saturating_abs()
+            }
+
+            #[inline]
+            fn is_negative(self) -> bool {
+                self < 0
+            }
+
+            #[inline]
+            fn is_infinite(self) -> bool {
+                self == Self::INFINITY || self == -Self::INFINITY
+            }
+        }
+    };
+}
+
+// Six finite bits plus sign; ±127 remain distinguishable known-bit sentinels.
+impl_integer_llr!(i8, 63, 127);
+// Fourteen finite bits plus sign; ±32767 remain known-bit sentinels.
+impl_integer_llr!(i16, 16_383, 32_767);
+
+impl Llr for f32 {
+    const MAX: Self = 1.0e6;
+    const INFINITY: Self = f32::INFINITY;
+
+    #[inline]
+    fn from_f32(value: f32) -> Self {
+        if value.is_nan() {
+            0.0
+        } else if value.is_infinite() {
+            value
+        } else {
+            value.clamp(-<Self as Llr>::MAX, <Self as Llr>::MAX)
+        }
+    }
+
+    #[inline]
+    fn to_f32(self) -> f32 {
+        self
+    }
+
+    #[inline]
+    fn saturating_add(self, rhs: Self) -> Self {
+        if self.is_infinite() && rhs.is_infinite() && self.is_sign_negative() != rhs.is_sign_negative()
+        {
+            0.0
+        } else if self.is_infinite() {
+            self
+        } else if rhs.is_infinite() {
+            rhs
+        } else {
+            (self + rhs).clamp(-<Self as Llr>::MAX, <Self as Llr>::MAX)
+        }
+    }
+
+    #[inline]
+    fn saturating_sub(self, rhs: Self) -> Self {
+        <Self as Llr>::saturating_add(self, -rhs)
+    }
+
+    #[inline]
+    fn abs(self) -> Self {
+        self.abs()
+    }
+
+    #[inline]
+    fn is_negative(self) -> bool {
+        self.is_sign_negative() && self != 0.0
+    }
+
+    #[inline]
+    fn is_infinite(self) -> bool {
+        self.is_infinite()
+    }
+}

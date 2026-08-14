@@ -57,5 +57,12 @@
 extern crate alloc;
 
 pub mod error;
+pub mod graph;
+pub mod llr;
+
+pub use crate::graph::{GraphBuildScratch, MessageGraph};
+pub use crate::llr::{
+    Llr, QuasiUniformQuantizer, UniformQuantizer, awgn_llr, bec_llr, bsc_llr,
+};
 
 pub use crate::error::DecodeError;
