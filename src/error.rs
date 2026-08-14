@@ -29,6 +29,13 @@ pub enum DecodeError {
         /// Length the graph requires (its variable-node count).
         expected: usize,
     },
+    /// The number of channel vectors does not match the decoder count.
+    BatchLenMismatch {
+        /// Number of channel vectors supplied.
+        channels: usize,
+        /// Number of independent decoder states supplied.
+        decoders: usize,
+    },
     /// A geometry product overflowed `usize` while sizing message storage.
     GeometryOverflow {
         /// The dimension whose product overflowed.
@@ -45,6 +52,10 @@ impl fmt::Display for DecodeError {
             Self::LlrLenMismatch { got, expected } => write!(
                 f,
                 "channel LLR length {got} does not match graph variable count {expected}"
+            ),
+            Self::BatchLenMismatch { channels, decoders } => write!(
+                f,
+                "channel batch length {channels} does not match decoder count {decoders}"
             ),
             Self::GeometryOverflow { rows, cols } => {
                 write!(f, "message storage geometry {rows}x{cols} overflows usize")

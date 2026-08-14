@@ -22,8 +22,9 @@
 //! ## Status
 //!
 //! Binary message passing is implemented with portable scalar kernels:
-//! sum-product and corrected min-sum checks, fixed-point and floating LLRs, and
-//! flooding, layered, shuffled, and windowed schedules.
+//! sum-product and corrected min-sum checks, fixed-point and floating LLRs,
+//! flooding, layered, shuffled, and windowed schedules, and ordered frame-batch
+//! decoding over independent resident decoder states.
 //!
 //! ## Feature flags
 //!
@@ -67,7 +68,7 @@ pub mod llr;
 
 pub use crate::decode::{
     CheckNode, Decoder, OMS_BETA_F32, OMS_BETA_I8, OMS_BETA_I16, Outcome, Schedule, SingleParity,
-    SingleParityAlgorithm,
+    SingleParityAlgorithm, decode_batch,
 };
 pub use crate::graph::{GraphBuildScratch, MessageGraph};
 pub use crate::llr::{
