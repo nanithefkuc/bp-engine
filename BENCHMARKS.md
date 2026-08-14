@@ -187,3 +187,27 @@ The decoder therefore checks every second iteration by default. The public
 `set_syndrome_cadence` control retains per-code override and a cadence larger
 than the iteration budget remains safe because the final iteration is always
 checked.
+
+## Frame-axis parallel scaling
+
+Fixture: 256 independent standard-code frames, finite `i8` channels, OMS with
+`β = 1`, flooding, and ten iterations with early termination disabled. Each
+frame owns a resident decoder. The `parallel` batch path ran inside fixed-size
+Rayon pools; the one-thread row is the same Rayon implementation, not the
+feature-off serial fallback. Throughput counts edge updates across the batch.
+The table records the maximum Criterion central estimate from three runs.
+
+Command:
+`cargo bench --bench batch --all-features -- --warm-up-time 1 --measurement-time 3 --sample-size 40`.
+
+| Threads | Time / 256 frames | Throughput | Scaling | Efficiency |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 24.831 ms | 247.74 Melem/s | 1.000x | 100.0% |
+| 2 | 13.631 ms | 451.29 Melem/s | 1.822x | 91.1% |
+| 4 | 7.4369 ms | 827.18 Melem/s | 3.339x | 83.5% |
+| 8 | 5.2405 ms | 1.1739 Gelem/s | 4.738x | 59.2% |
+| 16 | 5.3567 ms | 1.1484 Gelem/s | 4.636x | 29.0% |
+
+This host saturates at eight threads; sixteen is 2.2% slower. The crate does
+not clamp Rayon's pool because batch size and machine topology belong to the
+caller. `parallel` remains default-off, and each individual frame stays serial.

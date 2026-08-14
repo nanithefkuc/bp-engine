@@ -52,6 +52,11 @@ name = "decode"
 harness = false
 required-features = ["internals"]
 
+[[bench]]
+name = "batch"
+harness = false
+required-features = ["internals", "parallel"]
+
 [profile.bench]
 lto = "thin"
 codegen-units = 1
