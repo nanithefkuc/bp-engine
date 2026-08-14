@@ -66,17 +66,18 @@ let parity = ExplicitMatrix::new(
     vec![0, 3, 6],
     vec![0, 1, 2, 2, 3, 4],
     5,
-)?;
-let graph = MessageGraph::from_explicit(&parity)?;
+)
+.unwrap();
+let graph = MessageGraph::from_explicit(&parity).unwrap();
 let mut decoder = Decoder::new(
     graph,
     SingleParity::offset_min_sum(0.25),
     Schedule::Layered,
     20,
-)?;
-let outcome = decoder.decode(&[1.4, -0.2, 0.8, 1.7, 0.9])?;
+)
+.unwrap();
+let outcome = decoder.decode(&[1.4, -0.2, 0.8, 1.7, 0.9]).unwrap();
 println!("converged: {}, hard bits: {:?}", outcome.converged, outcome.hard);
-# Ok::<(), bp_engine::DecodeError>(())
 ```
 
 ### Features
