@@ -6,6 +6,7 @@ use crate::kernel::{self, AlignedBuffer};
 use crate::{DecodeError, Llr, MessageGraph};
 use alloc::boxed::Box;
 use alloc::vec;
+use core::num::NonZeroU32;
 
 /// Reusable belief-propagation decoder and all of its steady-state scratch.
 #[derive(Debug)]
@@ -20,6 +21,7 @@ pub struct Decoder<L: Llr, C: CheckNode<L>> {
     schedule: Schedule,
     max_iterations: u32,
     early_termination: bool,
+    syndrome_cadence: NonZeroU32,
 }
 
 impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
@@ -57,6 +59,9 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
             schedule,
             max_iterations,
             early_termination: true,
+            // Every-other was 1.060x every-iteration on V2 and 1.061x on V3;
+            // see the syndrome-cadence table in BENCHMARKS.md.
+            syndrome_cadence: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
         })
     }
 
@@ -76,24 +81,36 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
         }
 
         self.initialize(channel);
-        let mut satisfied = count_satisfied(&self.graph, &self.check, &self.hard);
+        let check_count = self.graph.check_count();
+        let mut satisfied = if self.early_termination {
+            count_satisfied(&self.graph, &self.check, &self.hard)
+        } else {
+            0
+        };
         let mut iterations = 0u32;
-        for iteration in 1..=self.max_iterations {
-            match self.schedule {
-                Schedule::Flooding => self.flooding_iteration(channel),
-                Schedule::Layered => {
-                    self.layered_iteration(channel, self.graph.check_count().max(1));
+        if !self.early_termination || satisfied != check_count {
+            for iteration in 1..=self.max_iterations {
+                match self.schedule {
+                    Schedule::Flooding => self.flooding_iteration(channel),
+                    Schedule::Layered => {
+                        self.layered_iteration(channel, check_count.max(1));
+                    }
+                    Schedule::Shuffled => self.shuffled_iteration(channel),
+                    Schedule::LayeredWindow { span } => {
+                        self.layered_iteration(channel, span.max(1));
+                    }
                 }
-                Schedule::Shuffled => self.shuffled_iteration(channel),
-                Schedule::LayeredWindow { span } => {
-                    self.layered_iteration(channel, span.max(1));
+                iterations = iteration;
+                if self.early_termination && iteration.is_multiple_of(self.syndrome_cadence.get()) {
+                    satisfied = count_satisfied(&self.graph, &self.check, &self.hard);
+                    if satisfied == check_count {
+                        break;
+                    }
                 }
             }
-            iterations = iteration;
+        }
+        if !self.early_termination || !iterations.is_multiple_of(self.syndrome_cadence.get()) {
             satisfied = count_satisfied(&self.graph, &self.check, &self.hard);
-            if satisfied == self.graph.check_count() && self.early_termination {
-                break;
-            }
         }
 
         Ok(Outcome {
@@ -154,6 +171,15 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
     #[inline]
     pub fn set_early_termination(&mut self, enabled: bool) {
         self.early_termination = enabled;
+    }
+
+    /// Change how often early termination checks the syndrome.
+    ///
+    /// The default is every two iterations. The decoder also checks the final
+    /// iteration, even when the cadence is larger than the iteration budget.
+    #[inline]
+    pub fn set_syndrome_cadence(&mut self, cadence: NonZeroU32) {
+        self.syndrome_cadence = cadence;
     }
 
     /// Most recent a-posteriori LLRs.
@@ -346,16 +372,22 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
                 for (position, edge_index) in range.clone().enumerate() {
                     let edge = u32::try_from(edge_index).expect("validated edge");
                     let variable = self.graph.edge_variable(edge).expect("validated edge");
-                    let edges = self
-                        .graph
-                        .variable_edges(variable)
-                        .expect("validated variable");
-                    let next = aggregate_variable(
-                        channel[usize::try_from(variable).expect("u32 variable fits usize")],
-                        edges,
-                        &self.check_message,
-                        Some(edge),
-                    );
+                    let variable_index =
+                        usize::try_from(variable).expect("u32 variable fits usize");
+                    let posterior = self.aposteriori[variable_index];
+                    let incoming = self.check_message[edge_index];
+                    let next = if posterior.is_infinite() || incoming.is_infinite() {
+                        aggregate_variable(
+                            channel[variable_index],
+                            self.graph
+                                .variable_edges(variable)
+                                .expect("validated variable"),
+                            &self.check_message,
+                            Some(edge),
+                        )
+                    } else {
+                        posterior.saturating_sub(incoming)
+                    };
                     let previous = self.variable_message[edge_index];
                     self.variable_message[edge_index] = if self.check.self_corrected()
                         && previous != L::default()
@@ -372,19 +404,31 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
                 let degree = range.len();
                 self.check.update(&mut self.check_scratch[..degree]);
                 for (position, edge_index) in range.enumerate() {
-                    self.check_message[edge_index] = self.check_scratch[position];
                     let edge = u32::try_from(edge_index).expect("validated edge");
                     let variable = self.graph.edge_variable(edge).expect("validated edge");
                     let variable_index =
                         usize::try_from(variable).expect("u32 variable fits usize");
-                    let posterior = aggregate_variable(
-                        channel[variable_index],
-                        self.graph
-                            .variable_edges(variable)
-                            .expect("validated variable"),
-                        &self.check_message,
-                        None,
-                    );
+                    let previous_posterior = self.aposteriori[variable_index];
+                    let previous_message = self.check_message[edge_index];
+                    let next_message = self.check_scratch[position];
+                    self.check_message[edge_index] = next_message;
+                    let posterior = if previous_posterior.is_infinite()
+                        || previous_message.is_infinite()
+                        || next_message.is_infinite()
+                    {
+                        aggregate_variable(
+                            channel[variable_index],
+                            self.graph
+                                .variable_edges(variable)
+                                .expect("validated variable"),
+                            &self.check_message,
+                            None,
+                        )
+                    } else {
+                        previous_posterior
+                            .saturating_sub(previous_message)
+                            .saturating_add(next_message)
+                    };
                     self.aposteriori[variable_index] = posterior;
                     self.hard[variable_index] = u8::from(posterior.is_negative());
                 }

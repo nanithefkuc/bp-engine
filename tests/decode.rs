@@ -1,4 +1,5 @@
 use bp_engine::{DecodeError, Decoder, MessageGraph, Schedule, SingleParity};
+use core::num::NonZeroU32;
 use sgraph::ExplicitMatrix;
 
 fn tree_graph() -> MessageGraph {
@@ -65,6 +66,54 @@ fn tree_sum_product_matches_brute_force_map() {
             "bit {index}: {actual} != {oracle}"
         );
     }
+}
+
+#[test]
+fn initially_valid_hard_decision_terminates_without_message_passing() {
+    let mut decoder = Decoder::new(
+        tree_graph(),
+        SingleParity::offset_min_sum(0.25),
+        Schedule::Flooding,
+        8,
+    )
+    .unwrap();
+    let outcome = decoder.decode(&[2.0; 6]).unwrap();
+    assert!(outcome.converged);
+    assert_eq!(outcome.iterations, 0);
+    assert_eq!(outcome.aposteriori, &[2.0; 6]);
+}
+
+#[test]
+fn syndrome_cadence_larger_than_budget_checks_final_iteration() {
+    let channel = [-1.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+    let mut every = Decoder::new(
+        tree_graph(),
+        SingleParity::offset_min_sum(0.25),
+        Schedule::Flooding,
+        1,
+    )
+    .unwrap();
+    every.set_syndrome_cadence(NonZeroU32::MIN);
+    let first = every.decode(&channel).unwrap();
+    let expected = (first.hard.to_vec(), first.satisfied_checks, first.converged);
+
+    let mut after_budget = Decoder::new(
+        tree_graph(),
+        SingleParity::offset_min_sum(0.25),
+        Schedule::Flooding,
+        1,
+    )
+    .unwrap();
+    after_budget.set_syndrome_cadence(NonZeroU32::new(2).unwrap());
+    let actual = after_budget.decode(&channel).unwrap();
+    assert_eq!(
+        (
+            actual.hard.to_vec(),
+            actual.satisfied_checks,
+            actual.converged
+        ),
+        expected
+    );
 }
 
 #[test]

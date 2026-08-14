@@ -5,6 +5,9 @@
 #[non_exhaustive]
 pub enum Schedule {
     /// Update all checks from the previous variable sweep, then all variables.
+    ///
+    /// This remains the general-CSR default: it measured 1.652x layered on V2
+    /// and 1.669x on V3 for the standard QC graph; see `BENCHMARKS.md`.
     #[default]
     Flooding,
     /// Process check rows in order and update posterior LLRs in place.

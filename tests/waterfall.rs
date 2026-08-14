@@ -1,7 +1,11 @@
 mod common;
 
 use bp_engine::{Decoder, Schedule, SingleParity};
+#[cfg(feature = "internals")]
+use bp_engine::{OMS_BETA_I8, UniformQuantizer};
 use common::{SplitMix64, WIFI_Z, wifi_rate_half};
+#[cfg(feature = "internals")]
+use core::num::NonZeroU32;
 
 fn ber(rule: SingleParity, eb_n0_db: f32, frames: usize) -> f64 {
     let graph = wifi_rate_half();
@@ -104,4 +108,56 @@ fn standard_code_schedule_iterations_are_not_worse_than_flooding() {
     );
     assert!(iteration_totals[1] <= iteration_totals[0]);
     assert!(iteration_totals[2] <= iteration_totals[0]);
+}
+
+#[cfg(feature = "internals")]
+#[test]
+fn every_other_syndrome_check_preserves_converged_hard_decisions() {
+    let graph = wifi_rate_half();
+    let mut every = Decoder::new(
+        graph.clone(),
+        SingleParity::offset_min_sum(OMS_BETA_I8),
+        Schedule::Flooding,
+        30,
+    )
+    .unwrap();
+    every.set_syndrome_cadence(NonZeroU32::MIN);
+    let mut every_other = Decoder::new(
+        graph,
+        SingleParity::offset_min_sum(OMS_BETA_I8),
+        Schedule::Flooding,
+        30,
+    )
+    .unwrap();
+    every_other.set_syndrome_cadence(NonZeroU32::new(2).unwrap());
+
+    let variance = 1.0 / 10.0f32.powf(2.0 / 10.0);
+    let sigma = variance.sqrt();
+    let quantizer = UniformQuantizer::<i8>::default();
+    let mut real = vec![0.0f32; 24 * WIFI_Z];
+    let mut channel = vec![0i8; 24 * WIFI_Z];
+    let mut totals = [0u32; 2];
+    for frame in 0..16u64 {
+        let mut noise = SplitMix64(0x4250_4341_4445_4e43 ^ frame);
+        for llr in &mut real {
+            let received = 1.0 + sigma * noise.gaussian();
+            *llr = 2.0 * received / variance;
+        }
+        quantizer.quantize_into(&real, &mut channel);
+        let first = every.decode(&channel).unwrap();
+        let first_hard = first.hard.to_vec();
+        let first_iterations = first.iterations;
+        let first_converged = first.converged;
+        let second = every_other.decode(&channel).unwrap();
+        if first_converged && second.converged {
+            assert_eq!(second.hard, first_hard);
+        }
+        totals[0] += first_iterations;
+        totals[1] += second.iterations;
+    }
+    println!(
+        "syndrome cadence iteration totals: every={}, every-other={}",
+        totals[0], totals[1]
+    );
+    assert!(totals[1] >= totals[0]);
 }
