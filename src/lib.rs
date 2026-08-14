@@ -56,20 +56,20 @@
 // needs `Vec`.
 extern crate alloc;
 
-pub mod error;
 pub mod decode;
-mod kernel;
+pub mod error;
 pub mod graph;
+mod kernel;
 pub mod llr;
 
 pub use crate::decode::{
-    CheckNode, Decoder, OMS_BETA_F32, OMS_BETA_I16, OMS_BETA_I8, Outcome,
-    Schedule, SingleParity, SingleParityAlgorithm,
+    CheckNode, Decoder, OMS_BETA_F32, OMS_BETA_I8, OMS_BETA_I16, Outcome, Schedule, SingleParity,
+    SingleParityAlgorithm,
 };
 pub use crate::graph::{GraphBuildScratch, MessageGraph};
 pub use crate::llr::{
-    I16_SCALE, I8_SCALE, Llr, QUASI_GROWTH, QUASI_THRESHOLD,
-    QuasiUniformQuantizer, UniformQuantizer, awgn_llr, bec_llr, bsc_llr,
+    I8_SCALE, I16_SCALE, Llr, QUASI_GROWTH, QUASI_THRESHOLD, QuasiUniformQuantizer,
+    UniformQuantizer, awgn_llr, bec_llr, bsc_llr,
 };
 
 pub use crate::error::DecodeError;

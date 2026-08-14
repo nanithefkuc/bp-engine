@@ -2,12 +2,7 @@ use bp_engine::{DecodeError, Decoder, MessageGraph, Schedule, SingleParity};
 use sgraph::ExplicitMatrix;
 
 fn tree_graph() -> MessageGraph {
-    let matrix = ExplicitMatrix::new(
-        vec![0, 3, 6, 8],
-        vec![0, 1, 2, 2, 3, 4, 4, 5],
-        6,
-    )
-    .unwrap();
+    let matrix = ExplicitMatrix::new(vec![0, 3, 6, 8], vec![0, 1, 2, 2, 3, 4, 4, 5], 6).unwrap();
     MessageGraph::from_explicit(&matrix).unwrap()
 }
 
@@ -16,16 +11,19 @@ fn exact_marginals(channel: &[f32]) -> Vec<f32> {
     let mut one = vec![0.0f64; channel.len()];
     for word in 0u32..1 << channel.len() {
         let bit = |index: usize| (word >> index) & 1 != 0;
-        if bit(0) ^ bit(1) ^ bit(2)
-            || bit(2) ^ bit(3) ^ bit(4)
-            || bit(4) ^ bit(5)
-        {
+        if bit(0) ^ bit(1) ^ bit(2) || bit(2) ^ bit(3) ^ bit(4) || bit(4) ^ bit(5) {
             continue;
         }
         let exponent: f64 = channel
             .iter()
             .enumerate()
-            .map(|(index, &llr)| if bit(index) { -0.5 * f64::from(llr) } else { 0.5 * f64::from(llr) })
+            .map(|(index, &llr)| {
+                if bit(index) {
+                    -0.5 * f64::from(llr)
+                } else {
+                    0.5 * f64::from(llr)
+                }
+            })
             .sum();
         let weight = exponent.exp();
         for index in 0..channel.len() {
@@ -57,8 +55,15 @@ fn tree_sum_product_matches_brute_force_map() {
     let outcome = decoder.decode(&channel).unwrap();
 
     for (index, (&actual, &oracle)) in outcome.aposteriori.iter().zip(&expected).enumerate() {
-        assert_eq!(actual.is_sign_negative(), oracle.is_sign_negative(), "bit {index}");
-        assert!((actual - oracle).abs() < 3.0e-4, "bit {index}: {actual} != {oracle}");
+        assert_eq!(
+            actual.is_sign_negative(),
+            oracle.is_sign_negative(),
+            "bit {index}"
+        );
+        assert!(
+            (actual - oracle).abs() < 3.0e-4,
+            "bit {index}: {actual} != {oracle}"
+        );
     }
 }
 

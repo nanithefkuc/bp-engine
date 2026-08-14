@@ -83,7 +83,10 @@ impl SingleParity {
     /// Panics unless `alpha` lies in `(0, 1]`.
     #[must_use]
     pub fn normalized_min_sum(alpha: f32) -> Self {
-        assert!(alpha.is_finite() && alpha > 0.0 && alpha <= 1.0, "NMS alpha must lie in (0, 1]");
+        assert!(
+            alpha.is_finite() && alpha > 0.0 && alpha <= 1.0,
+            "NMS alpha must lie in (0, 1]"
+        );
         Self {
             algorithm: SingleParityAlgorithm::NormalizedMinSum { alpha },
         }
@@ -96,7 +99,10 @@ impl SingleParity {
     /// Panics unless `beta` is finite and non-negative.
     #[must_use]
     pub fn offset_min_sum(beta: f32) -> Self {
-        assert!(beta.is_finite() && beta >= 0.0, "OMS beta must be finite and non-negative");
+        assert!(
+            beta.is_finite() && beta >= 0.0,
+            "OMS beta must be finite and non-negative"
+        );
         Self {
             algorithm: SingleParityAlgorithm::OffsetMinSum { beta },
         }
@@ -109,7 +115,10 @@ impl SingleParity {
     /// Panics unless `beta` is finite and non-negative.
     #[must_use]
     pub fn self_corrected_min_sum(beta: f32) -> Self {
-        assert!(beta.is_finite() && beta >= 0.0, "OMS beta must be finite and non-negative");
+        assert!(
+            beta.is_finite() && beta >= 0.0,
+            "OMS beta must be finite and non-negative"
+        );
         Self {
             algorithm: SingleParityAlgorithm::SelfCorrectedMinSum { beta },
         }

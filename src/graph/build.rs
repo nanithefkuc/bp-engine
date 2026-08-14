@@ -48,12 +48,11 @@ impl MessageGraph {
     where
         G: NeighborGen<Weight = Binary>,
     {
-        let max_degree = usize::try_from(generator.max_degree()).map_err(|_| {
-            DecodeError::GeometryOverflow {
+        let max_degree =
+            usize::try_from(generator.max_degree()).map_err(|_| DecodeError::GeometryOverflow {
                 rows: usize::MAX,
                 cols: 1,
-            }
-        })?;
+            })?;
         let mut scratch = GraphBuildScratch::new(max_degree);
         Self::from_generator_with_scratch(generator, variables, checks, &mut scratch)
     }
@@ -64,6 +63,12 @@ impl MessageGraph {
     /// # Errors
     ///
     /// As [`MessageGraph::from_generator`]. On error, `scratch` remains reusable.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `generator` violates [`NeighborGen`]'s determinism contract by
+    /// changing a row's geometry between the counting and filling passes.
+    #[allow(clippy::too_many_lines)]
     pub fn from_generator_with_scratch<G>(
         generator: &G,
         variables: u64,
@@ -75,8 +80,8 @@ impl MessageGraph {
     {
         let variable_count = u32::try_from(variables).map_err(|_| geometry(variables, 1))?;
         let check_count = u32::try_from(checks).map_err(|_| geometry(checks, 1))?;
-        let variables_usize = usize::try_from(variable_count)
-            .map_err(|_| geometry(variables, 1))?;
+        let variables_usize =
+            usize::try_from(variable_count).map_err(|_| geometry(variables, 1))?;
         let checks_usize = usize::try_from(check_count).map_err(|_| geometry(checks, 1))?;
 
         let mut edge_count = 0u64;
@@ -85,8 +90,12 @@ impl MessageGraph {
             generator
                 .neighbors(CheckId::new(u64::from(check)), &mut scratch.neighbors)
                 .map_err(graph_error)?;
-            let degree = u32::try_from(scratch.neighbors.len())
-                .map_err(|_| geometry(checks, scratch.neighbors.len() as u64))?;
+            let degree = u32::try_from(scratch.neighbors.len()).map_err(|_| {
+                geometry(
+                    checks,
+                    u64::try_from(scratch.neighbors.len()).unwrap_or(u64::MAX),
+                )
+            })?;
             edge_count = edge_count
                 .checked_add(u64::from(degree))
                 .ok_or_else(|| geometry(checks, u64::from(degree)))?;
@@ -96,10 +105,9 @@ impl MessageGraph {
             max_check_degree = max_check_degree.max(degree);
         }
 
-        let edge_count_u32 = u32::try_from(edge_count)
-            .map_err(|_| geometry(checks, edge_count))?;
-        let edges_usize = usize::try_from(edge_count_u32)
-            .map_err(|_| geometry(checks, edge_count))?;
+        let edge_count_u32 = u32::try_from(edge_count).map_err(|_| geometry(checks, edge_count))?;
+        let edges_usize =
+            usize::try_from(edge_count_u32).map_err(|_| geometry(checks, edge_count))?;
         let check_ptr_len = checks_usize
             .checked_add(1)
             .ok_or_else(|| geometry(checks, 1))?;
@@ -163,8 +171,8 @@ impl MessageGraph {
         let mut var_edge = vec![0u32; edges_usize];
         for (edge, &variable) in check_var.iter().enumerate() {
             let variable = usize::try_from(variable).expect("u32 variable fits usize");
-            let destination = usize::try_from(var_ptr[variable])
-                .expect("validated edge offset fits usize");
+            let destination =
+                usize::try_from(var_ptr[variable]).expect("validated edge offset fits usize");
             var_edge[destination] = u32::try_from(edge).expect("validated edge index");
             var_ptr[variable] += 1;
         }
@@ -191,7 +199,8 @@ impl MessageGraph {
     ///
     /// As [`MessageGraph::from_generator`].
     pub fn from_explicit(matrix: &ExplicitMatrix) -> Result<Self, DecodeError> {
-        Self::from_generator(matrix, matrix.columns(), matrix.rows() as u64)
+        let checks = u64::try_from(matrix.rows()).map_err(|_| geometry(u64::MAX, 1))?;
+        Self::from_generator(matrix, matrix.columns(), checks)
     }
 
     /// Transactionally replace this graph from a generator.
@@ -210,8 +219,7 @@ impl MessageGraph {
     where
         G: NeighborGen<Weight = Binary>,
     {
-        let replacement =
-            Self::from_generator_with_scratch(generator, variables, checks, scratch)?;
+        let replacement = Self::from_generator_with_scratch(generator, variables, checks, scratch)?;
         *self = replacement;
         Ok(())
     }

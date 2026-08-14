@@ -66,8 +66,14 @@ fn layered_and_shuffled_do_not_need_more_iterations_on_average() {
         .map(|channel| decode(Schedule::Shuffled, channel).1)
         .sum();
     println!("iteration totals: flooding={flooding}, layered={layered}, shuffled={shuffled}");
-    assert!(layered <= flooding, "layered {layered} > flooding {flooding}");
-    assert!(shuffled <= flooding, "shuffled {shuffled} > flooding {flooding}");
+    assert!(
+        layered <= flooding,
+        "layered {layered} > flooding {flooding}"
+    );
+    assert!(
+        shuffled <= flooding,
+        "shuffled {shuffled} > flooding {flooding}"
+    );
 }
 
 #[test]

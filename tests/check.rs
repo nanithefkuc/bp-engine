@@ -11,7 +11,7 @@ fn naive_offset_min_sum(input: &[i8], beta: i8) -> Vec<i8> {
                     minimum = minimum.min(value.saturating_abs());
                 }
             }
-            let magnitude = minimum.saturating_sub(beta).max(0).min(63);
+            let magnitude = minimum.saturating_sub(beta).clamp(0, 63);
             if negative { -magnitude } else { magnitude }
         })
         .collect()
@@ -44,10 +44,10 @@ fn normalized_and_offset_corrections_reduce_plain_magnitudes() {
         &SingleParity::normalized_min_sum(0.75),
         &mut normalized,
     );
-    <SingleParity as CheckNode<f32>>::update(
-        &SingleParity::offset_min_sum(0.5),
-        &mut offset,
-    );
+    <SingleParity as CheckNode<f32>>::update(&SingleParity::offset_min_sum(0.5), &mut offset);
     assert_eq!(normalized, plain.map(|value| value * 0.75));
-    assert_eq!(offset, plain.map(|value| value.signum() * (value.abs() - 0.5).max(0.0)));
+    assert_eq!(
+        offset,
+        plain.map(|value| value.signum() * (value.abs() - 0.5).max(0.0))
+    );
 }

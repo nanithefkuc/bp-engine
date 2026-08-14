@@ -14,18 +14,25 @@ pub trait Llr: Copy + Default + Debug + PartialEq + Send + Sync + 'static {
     const INFINITY: Self;
 
     /// Convert a real LLR into this representation, rounding and saturating.
+    #[must_use]
     fn from_f32(value: f32) -> Self;
     /// Convert this representation to a real LLR.
+    #[must_use]
     fn to_f32(self) -> f32;
     /// Saturating addition with sticky known-bit sentinels.
+    #[must_use]
     fn saturating_add(self, rhs: Self) -> Self;
     /// Saturating subtraction with sticky known-bit sentinels.
+    #[must_use]
     fn saturating_sub(self, rhs: Self) -> Self;
     /// Absolute magnitude, preserving the known-bit sentinel.
+    #[must_use]
     fn abs(self) -> Self;
     /// Whether the represented LLR has negative sign.
+    #[must_use]
     fn is_negative(self) -> bool;
     /// Whether this is either known-bit sentinel.
+    #[must_use]
     fn is_infinite(self) -> bool;
 }
 
@@ -36,6 +43,9 @@ macro_rules! impl_integer_llr {
             const INFINITY: Self = $infinity;
 
             #[inline]
+            // The value is finite and clamped to this integer type's exact
+            // representable range before the quantizing cast.
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
             fn from_f32(value: f32) -> Self {
                 if value.is_nan() {
                     return 0;
@@ -56,7 +66,7 @@ macro_rules! impl_integer_llr {
                 } else if self == -Self::INFINITY {
                     f32::NEG_INFINITY
                 } else {
-                    self as f32
+                    f32::from(self)
                 }
             }
 
@@ -127,7 +137,9 @@ impl Llr for f32 {
 
     #[inline]
     fn saturating_add(self, rhs: Self) -> Self {
-        if self.is_infinite() && rhs.is_infinite() && self.is_sign_negative() != rhs.is_sign_negative()
+        if self.is_infinite()
+            && rhs.is_infinite()
+            && self.is_sign_negative() != rhs.is_sign_negative()
         {
             0.0
         } else if self.is_infinite() {

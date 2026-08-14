@@ -13,7 +13,9 @@ pub(crate) fn count_satisfied<L: Llr, C: CheckNode<L>>(
         let variables = graph
             .check_neighbors(check_index)
             .expect("validated check index");
-        let mut bits = variables.iter().map(|&variable| hard[variable as usize] != 0);
+        let mut bits = variables.iter().map(|&variable| {
+            hard[usize::try_from(variable).expect("validated variable count")] != 0
+        });
         if check.satisfied(&mut bits) {
             satisfied += 1;
         }

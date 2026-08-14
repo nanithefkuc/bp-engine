@@ -36,10 +36,10 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
         max_iterations: u32,
     ) -> Result<Self, DecodeError> {
         let edges = usize::try_from(graph.edge_count()).map_err(|_| geometry::<L>(usize::MAX))?;
-        let variables = usize::try_from(graph.variable_count())
-            .map_err(|_| geometry::<L>(usize::MAX))?;
-        let check_degree = usize::try_from(graph.max_check_degree())
-            .map_err(|_| geometry::<L>(usize::MAX))?;
+        let variables =
+            usize::try_from(graph.variable_count()).map_err(|_| geometry::<L>(usize::MAX))?;
+        let check_degree =
+            usize::try_from(graph.max_check_degree()).map_err(|_| geometry::<L>(usize::MAX))?;
         checked_elements::<L>(edges)?;
         checked_elements::<L>(variables)?;
         checked_elements::<L>(check_degree)?;
@@ -175,8 +175,9 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
             *decision = u8::from(value.is_negative());
         }
         for (edge, destination) in self.variable_message.iter_mut().enumerate() {
-            let variable = self.graph.edge_variable(edge as u32).expect("validated edge");
-            *destination = channel[variable as usize];
+            let edge = u32::try_from(edge).expect("validated edge count");
+            let variable = self.graph.edge_variable(edge).expect("validated edge");
+            *destination = channel[usize::try_from(variable).expect("validated variable count")];
         }
     }
 
@@ -190,8 +191,11 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
         }
 
         for variable in 0..self.graph.variable_count() {
-            let variable_index = variable as usize;
-            let edges = self.graph.variable_edges(variable).expect("validated variable");
+            let variable_index = usize::try_from(variable).expect("validated variable count");
+            let edges = self
+                .graph
+                .variable_edges(variable)
+                .expect("validated variable");
             let channel_value = channel[variable_index];
             let mut finite_sum = if channel_value.is_infinite() {
                 L::default()
@@ -203,7 +207,8 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
             let mut negative_infinite =
                 usize::from(channel_value.is_infinite() && channel_value.is_negative());
             for &edge in edges {
-                let incoming = self.check_message[edge as usize];
+                let incoming =
+                    self.check_message[usize::try_from(edge).expect("validated edge count")];
                 if incoming.is_infinite() {
                     if incoming.is_negative() {
                         negative_infinite += 1;
@@ -215,13 +220,12 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
                 }
             }
 
-            let posterior =
-                combine_infinite(positive_infinite, negative_infinite, finite_sum);
+            let posterior = combine_infinite(positive_infinite, negative_infinite, finite_sum);
             self.aposteriori[variable_index] = posterior;
             self.hard[variable_index] = u8::from(posterior.is_negative());
 
             for &edge in edges {
-                let edge_index = edge as usize;
+                let edge_index = usize::try_from(edge).expect("validated edge count");
                 let incoming = self.check_message[edge_index];
                 let next = if channel_value.is_infinite() {
                     channel_value
@@ -338,15 +342,12 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
                 let check = self.graph.edge_check(edge).expect("validated edge");
                 let range = self.graph.check_range(check).expect("validated check");
                 let degree = range.len();
-                self.check_scratch[..degree]
-                    .copy_from_slice(&self.variable_message[range.clone()]);
+                self.check_scratch[..degree].copy_from_slice(&self.variable_message[range.clone()]);
                 self.check.update(&mut self.check_scratch[..degree]);
-                self.check_message[range.clone()]
-                    .copy_from_slice(&self.check_scratch[..degree]);
+                self.check_message[range.clone()].copy_from_slice(&self.check_scratch[..degree]);
 
                 for affected_edge in range {
-                    let affected_edge =
-                        u32::try_from(affected_edge).expect("validated edge");
+                    let affected_edge = u32::try_from(affected_edge).expect("validated edge");
                     let affected = self
                         .graph
                         .edge_variable(affected_edge)
@@ -403,7 +404,11 @@ fn aggregate_variable<L: Llr>(
 fn combine_infinite<L: Llr>(positive: usize, negative: usize, finite: L) -> L {
     match (positive != 0, negative != 0) {
         (false, false) | (true, true) => {
-            if positive != 0 { L::default() } else { finite }
+            if positive != 0 {
+                L::default()
+            } else {
+                finite
+            }
         }
         (true, false) => L::INFINITY,
         (false, true) => L::from_f32(f32::NEG_INFINITY),

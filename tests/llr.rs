@@ -20,6 +20,9 @@ fn fixed_point_saturates_and_preserves_sentinels() {
 fn float_reference_clamps_finite_values() {
     assert_eq!(<f32 as Llr>::from_f32(f32::INFINITY), f32::INFINITY);
     assert_eq!(<f32 as Llr>::from_f32(f32::NEG_INFINITY), f32::NEG_INFINITY);
-    assert_eq!(<f32 as Llr>::saturating_add(f32::INFINITY, f32::NEG_INFINITY), 0.0);
+    assert_eq!(
+        <f32 as Llr>::saturating_add(f32::INFINITY, f32::NEG_INFINITY),
+        0.0
+    );
     assert_eq!(<f32 as Llr>::from_f32(2.0e6), <f32 as Llr>::MAX);
 }

@@ -1,9 +1,8 @@
 mod common;
 
 use bp_engine::{
-    Decoder, I16_SCALE, I8_SCALE, Llr, OMS_BETA_F32, OMS_BETA_I16,
-    OMS_BETA_I8, QUASI_GROWTH, QUASI_THRESHOLD, QuasiUniformQuantizer,
-    Schedule, SingleParity, UniformQuantizer,
+    Decoder, I8_SCALE, I16_SCALE, Llr, OMS_BETA_F32, OMS_BETA_I8, OMS_BETA_I16, QUASI_GROWTH,
+    QUASI_THRESHOLD, QuasiUniformQuantizer, Schedule, SingleParity, UniformQuantizer,
 };
 use common::{SplitMix64, wifi_rate_half};
 
@@ -107,11 +106,13 @@ fn fixed_point_tracks_float_waterfall_and_hard_decisions() {
         }
     }
     println!("waterfall bit-error counts [f32, i8, i16]: {errors:?}");
-    for point in 0..3 {
-        let float = errors[point][0] as isize;
-        let margin = 128isize;
-        assert!((errors[point][1] as isize - float).abs() <= margin);
-        assert!((errors[point][2] as isize - float).abs() <= margin);
+    for counts in errors {
+        let float = i64::try_from(counts[0]).unwrap();
+        let int8 = i64::try_from(counts[1]).unwrap();
+        let int16 = i64::try_from(counts[2]).unwrap();
+        let margin = 128i64;
+        assert!((int8 - float).abs() <= margin);
+        assert!((int16 - float).abs() <= margin);
     }
 }
 
@@ -149,7 +150,8 @@ fn quasi_uniform_reduces_high_reliability_stress_failures() {
         }
         uniform.quantize_into(&real, &mut uniform_channel);
         quasi.quantize_into(&real, &mut quasi_channel);
-        uniform_failures += usize::from(!uniform_decoder.decode(&uniform_channel).unwrap().converged);
+        uniform_failures +=
+            usize::from(!uniform_decoder.decode(&uniform_channel).unwrap().converged);
         quasi_failures += usize::from(!quasi_decoder.decode(&quasi_channel).unwrap().converged);
     }
     println!("high-reliability FER counts: uniform={uniform_failures}, quasi={quasi_failures}");

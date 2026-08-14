@@ -1,18 +1,12 @@
 use bp_engine::{DecodeError, GraphBuildScratch, MessageGraph};
-use sgraph::{
-    CheckId, Constant, ExplicitMatrix, NeighborBuf, NeighborGen, Uniform,
-};
+use sgraph::{CheckId, Constant, ExplicitMatrix, NeighborBuf, NeighborGen, Uniform};
 
 #[test]
 fn generator_round_trip_and_independent_transpose() {
     let variables = 37u64;
     let checks = 53u64;
-    let generator = Uniform::new(
-        variables,
-        Constant::new(5).unwrap(),
-        0x4250_4752_4150_4801,
-    )
-    .unwrap();
+    let generator =
+        Uniform::new(variables, Constant::new(5).unwrap(), 0x4250_4752_4150_4801).unwrap();
     let graph = MessageGraph::from_generator(&generator, variables, checks).unwrap();
 
     let mut generated = NeighborBuf::with_capacity(5);
@@ -60,12 +54,7 @@ fn generator_round_trip_and_independent_transpose() {
 
 #[test]
 fn explicit_matrix_matches_rows_as_sets() {
-    let matrix = ExplicitMatrix::new(
-        vec![0, 3, 5, 8],
-        vec![5, 0, 3, 4, 1, 2, 5, 0],
-        6,
-    )
-    .unwrap();
+    let matrix = ExplicitMatrix::new(vec![0, 3, 5, 8], vec![5, 0, 3, 4, 1, 2, 5, 0], 6).unwrap();
     let graph = MessageGraph::from_explicit(&matrix).unwrap();
 
     assert_eq!(graph.variable_count(), 6);
@@ -90,23 +79,13 @@ fn geometry_errors_leave_existing_graph_unchanged() {
     let mut scratch = GraphBuildScratch::new(2);
 
     let error = graph
-        .rebuild_from_generator(
-            &matrix,
-            u64::from(u32::MAX) + 1,
-            1,
-            &mut scratch,
-        )
+        .rebuild_from_generator(&matrix, u64::from(u32::MAX) + 1, 1, &mut scratch)
         .unwrap_err();
     assert!(matches!(error, DecodeError::GeometryOverflow { .. }));
     assert_eq!(graph, before);
 
     let error = graph
-        .rebuild_from_generator(
-            &matrix,
-            2,
-            u64::from(u32::MAX) + 1,
-            &mut scratch,
-        )
+        .rebuild_from_generator(&matrix, 2, u64::from(u32::MAX) + 1, &mut scratch)
         .unwrap_err();
     assert!(matches!(error, DecodeError::GeometryOverflow { .. }));
     assert_eq!(graph, before);

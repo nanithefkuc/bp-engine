@@ -2,11 +2,7 @@
 
 use crate::Llr;
 
-pub(crate) fn min_sum<L: Llr>(
-    inbox: &mut [L],
-    normalization: f32,
-    offset: f32,
-) {
+pub(crate) fn min_sum<L: Llr>(inbox: &mut [L], normalization: f32, offset: f32) {
     if inbox.is_empty() {
         return;
     }
@@ -32,11 +28,19 @@ pub(crate) fn min_sum<L: Llr>(
     }
 
     for (index, output) in inbox.iter_mut().enumerate() {
-        let source = if index == minimum_index { second } else { minimum };
+        let source = if index == minimum_index {
+            second
+        } else {
+            minimum
+        };
         let magnitude = ((source - offset).max(0.0) * normalization).min(L::MAX.to_f32());
         let negative = negative_parity ^ output.is_negative();
         *output = if source.is_infinite() {
-            if negative { L::from_f32(f32::NEG_INFINITY) } else { L::INFINITY }
+            if negative {
+                L::from_f32(f32::NEG_INFINITY)
+            } else {
+                L::INFINITY
+            }
         } else {
             L::from_f32(if negative { -magnitude } else { magnitude })
         };
@@ -69,8 +73,7 @@ pub(crate) fn sum_product<L: Llr>(inbox: &mut [L]) {
 
     for output in inbox {
         let transformed = tanh_half(output.abs().to_f32());
-        let excluded_all_infinite =
-            finite_count == usize::from(!output.is_infinite());
+        let excluded_all_infinite = finite_count == usize::from(!output.is_infinite());
         let excluded_product = if transformed == 0.0 {
             if zero_count == 1 { product } else { 0.0 }
         } else if zero_count == 0 {
@@ -105,6 +108,8 @@ fn tanh_half(magnitude: f32) -> f32 {
     (1.0 - exponential) / (1.0 + exponential)
 }
 
+// Range checks above the casts constrain the exponent to a small exact integer.
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 fn exponential(value: f32) -> f32 {
     const LN_2: f32 = core::f32::consts::LN_2;
     const INV_LN_2: f32 = core::f32::consts::LOG2_E;
@@ -127,12 +132,13 @@ fn exponential(value: f32) -> f32 {
                 + reduced
                     * (0.5
                         + reduced
-                            * (1.0 / 6.0
-                                + reduced * (1.0 / 24.0 + reduced * (1.0 / 120.0)))));
+                            * (1.0 / 6.0 + reduced * (1.0 / 24.0 + reduced * (1.0 / 120.0)))));
     let power = f32::from_bits(u32::try_from(exponent + 127).unwrap_or(0) << 23);
     polynomial * power
 }
 
+// IEEE-754 extraction constrains the exponent to `-127..=128`, exactly in f32.
+#[allow(clippy::cast_possible_wrap, clippy::cast_precision_loss)]
 fn natural_log(value: f32) -> f32 {
     debug_assert!(value > 0.0);
     if value.is_infinite() {
@@ -143,10 +149,7 @@ fn natural_log(value: f32) -> f32 {
     let mantissa = f32::from_bits((bits & 0x007f_ffff) | 0x3f80_0000);
     let y = (mantissa - 1.0) / (mantissa + 1.0);
     let y2 = y * y;
-    let series = y
-        * (1.0
-            + y2
-                * (1.0 / 3.0
-                    + y2 * (1.0 / 5.0 + y2 * (1.0 / 7.0 + y2 * (1.0 / 9.0)))));
+    let series =
+        y * (1.0 + y2 * (1.0 / 3.0 + y2 * (1.0 / 5.0 + y2 * (1.0 / 7.0 + y2 * (1.0 / 9.0)))));
     2.0 * series + exponent as f32 * core::f32::consts::LN_2
 }

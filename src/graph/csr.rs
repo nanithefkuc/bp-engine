@@ -40,7 +40,7 @@ impl MessageGraph {
     #[inline]
     #[must_use]
     pub fn edge_count(&self) -> u32 {
-        u32::try_from(self.check_var.len()).expect("validated graph edge count")
+        self.check_ptr.last().copied().unwrap_or(0)
     }
 
     /// Largest check-node degree.
@@ -75,7 +75,7 @@ impl MessageGraph {
     #[inline]
     #[must_use]
     pub fn edge_variable(&self, edge: u32) -> Option<u32> {
-        self.check_var.get(edge as usize).copied()
+        self.check_var.get(usize::try_from(edge).ok()?).copied()
     }
 
     pub(crate) fn edge_check(&self, edge: u32) -> Option<u32> {
@@ -88,13 +88,15 @@ impl MessageGraph {
 
     pub(crate) fn check_range(&self, check: u32) -> Option<Range<usize>> {
         let check = usize::try_from(check).ok()?;
-        let end = *self.check_ptr.get(check.checked_add(1)?)? as usize;
-        Some(self.check_ptr[check] as usize..end)
+        let end = usize::try_from(*self.check_ptr.get(check.checked_add(1)?)?).ok()?;
+        let start = usize::try_from(self.check_ptr[check]).ok()?;
+        Some(start..end)
     }
 
     pub(crate) fn variable_range(&self, variable: u32) -> Option<Range<usize>> {
         let variable = usize::try_from(variable).ok()?;
-        let end = *self.var_ptr.get(variable.checked_add(1)?)? as usize;
-        Some(self.var_ptr[variable] as usize..end)
+        let end = usize::try_from(*self.var_ptr.get(variable.checked_add(1)?)?).ok()?;
+        let start = usize::try_from(self.var_ptr[variable]).ok()?;
+        Some(start..end)
     }
 }

@@ -27,7 +27,10 @@ impl<L: Llr> UniformQuantizer<L> {
     /// Panics if `scale` is not finite and positive.
     #[must_use]
     pub fn new(scale: f32) -> Self {
-        assert!(scale.is_finite() && scale > 0.0, "quantization scale must be finite and positive");
+        assert!(
+            scale.is_finite() && scale > 0.0,
+            "quantization scale must be finite and positive"
+        );
         Self {
             scale,
             marker: PhantomData,
@@ -88,9 +91,18 @@ impl<L: Llr> QuasiUniformQuantizer<L> {
     /// Panics unless all parameters are finite and positive.
     #[must_use]
     pub fn new(scale: f32, threshold: f32, growth: f32) -> Self {
-        assert!(scale.is_finite() && scale > 0.0, "quantization scale must be finite and positive");
-        assert!(threshold.is_finite() && threshold > 0.0, "quasi-uniform threshold must be finite and positive");
-        assert!(growth.is_finite() && growth > 0.0, "quasi-uniform growth must be finite and positive");
+        assert!(
+            scale.is_finite() && scale > 0.0,
+            "quantization scale must be finite and positive"
+        );
+        assert!(
+            threshold.is_finite() && threshold > 0.0,
+            "quasi-uniform threshold must be finite and positive"
+        );
+        assert!(
+            growth.is_finite() && growth > 0.0,
+            "quasi-uniform growth must be finite and positive"
+        );
         Self {
             scale,
             threshold,

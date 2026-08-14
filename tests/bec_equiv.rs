@@ -16,18 +16,10 @@ fn matrix() -> ExplicitMatrix {
 fn soft_bec_recovery_matches_sgraph_peeler() {
     let matrix = matrix();
     let graph = MessageGraph::from_explicit(&matrix).unwrap();
-    let mut decoder = Decoder::new(
-        graph,
-        SingleParity::sum_product(),
-        Schedule::Flooding,
-        20,
-    )
-    .unwrap();
+    let mut decoder =
+        Decoder::new(graph, SingleParity::sum_product(), Schedule::Flooding, 20).unwrap();
     decoder.set_early_termination(false);
-    let config = PoolConfig::new(
-        NonZeroUsize::new(8).unwrap(),
-        NonZeroUsize::new(5).unwrap(),
-    );
+    let config = PoolConfig::new(NonZeroUsize::new(8).unwrap(), NonZeroUsize::new(5).unwrap());
 
     for word in (0u16..=255).filter(|&word| {
         (0..matrix.rows()).all(|row| {
