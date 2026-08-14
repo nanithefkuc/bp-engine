@@ -12,6 +12,7 @@ run in CI; throughput decisions require separate Criterion A/B measurements.
 - Commands:
   - `cargo test --test waterfall -- --nocapture`
   - `cargo test --test quantize -- --nocapture`
+  - `cargo test --test nonbinary_waterfall -- --nocapture`
   - `SIMD_BACKEND=<scalar|v1|v2|v3> cargo bench --all-features --bench decode -- <filter> --warm-up-time 1 --measurement-time <2|3> --sample-size <30|40>`
   - Filters: `wifi-648-oms-i8`, `kernel-crossover`, `check-state-layout`,
     `schedule-crossover`, and `syndrome-cadence`
@@ -32,6 +33,29 @@ at 1 dB must lie in `[0.005, 0.20]`, and at 3 dB below `0.01`.
 
 At the sampled transition point, OMS reduces the min-sum-to-SPA BER gap from
 0.10147 to 0.02787.
+
+## GF(256) non-binary waterfall
+
+Fixture: Lab-STICC's K=64-bit, N=16-symbol, rate-1/2, degree-(2,4)
+GF(256) code, all-zero transmission over binary-input AWGN, WHT sum-product,
+flooding, ten iterations, and 128 deterministic frames per point (16,384 bits).
+The matrix and published EMS curve are from the
+[free Lab-STICC NB-LDPC database](https://labsticc.univ-ubs.fr/nb_ldpc/MatricesDir/GF256/K64/Dc4/1/).
+Its coefficients use powers under polynomial `0x11D`; the fixture preserves
+the published exponent labels under `fgf`'s AES field (`0x11B`). That field
+convention changes both parity coefficients and the binary image. Together with
+the finite sample, this requires the executable 50%-of-published tolerance.
+
+| Eb/N0 | Published BER | Measured BER | Relative difference |
+| ---: | ---: | ---: | ---: |
+| 0 dB | 0.183630 | 0.130798 | -28.8% |
+| 1 dB | 0.095026 | 0.059692 | -37.2% |
+| 2 dB | 0.022572 | 0.013000 | -42.4% |
+| 3 dB | 0.001461 | 0.001587 | +8.6% |
+
+The four points strictly decrease and remain inside the published-curve
+tolerance. WHT check messages are separately compared elementwise with naive
+`O(q²)` field convolution; the waterfall is the loopy-code behavioural oracle.
 
 ## Schedule iterations
 
@@ -211,3 +235,22 @@ Command:
 This host saturates at eight threads; sixteen is 2.2% slower. The crate does
 not clamp Rayon's pool because batch size and machine topology belong to the
 caller. `parallel` remains default-off, and each individual frame stays serial.
+
+## Binary-path isolation after non-binary decoding
+
+Control: the unchanged `wifi-648-oms-i8/v3` benchmark, measured immediately
+before and after the non-binary domain landed. Each side ran the same 40-sample
+Criterion command three times; the table uses the maximum central throughput
+estimate as required by the measurement policy.
+
+Command:
+`SIMD_BACKEND=v3 cargo bench --all-features --bench decode -- 'wifi-648-oms-i8/v3$' --warm-up-time 1 --measurement-time 3 --sample-size 40`.
+
+| Build | Three central estimates | Maximum |
+| --- | --- | ---: |
+| Before | 245.68, 252.12, 249.83 Melem/s | 252.12 Melem/s |
+| With non-binary domain | 236.95, 246.64, 253.36 Melem/s | 253.36 Melem/s |
+
+The maximum changes by +0.49%, inside run-to-run noise and not a regression.
+Binary message storage, dispatch, and inner loops are unchanged; the direct
+`fgf` dependency is exercised only when constructing or running q-ary state.
