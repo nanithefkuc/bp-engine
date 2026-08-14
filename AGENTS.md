@@ -98,9 +98,9 @@ threshold on reasoning alone.
 
 ## Dependencies
 
-Two runtime dependencies, both pinned by rev: `simdispatch` (backend selection)
-and `sgraph` (Tanner-graph topology). `rayon` is optional and default-off
-(`parallel`). `criterion` is the dev-only benchmark harness. Nothing else —
-`fgf` enters only when non-binary message passing lands, and it arrives through
-`sgraph`'s `Weighted<F>` seam. Swap sibling revs in the same sitting as the
-dependents, bottom-up.
+Three runtime dependencies, all pinned by rev: `simdispatch` (backend
+selection), `sgraph` (Tanner-graph topology), and `fgf` (GF(2^m) arithmetic
+for non-binary message passing). `rayon` is optional and default-off
+(`parallel`). `criterion` is the dev-only benchmark harness. Non-binary graph
+coefficients enter through `sgraph`'s `Weighted<F>` seam. Swap sibling revs in
+the same sitting as the dependents, bottom-up.

@@ -46,13 +46,19 @@ Runtime-dispatched integer kernels cover x86 SSE2/SSE4.1/AVX2, AArch64 NEON,
 and WebAssembly `simd128`, with a portable scalar fallback. Independent decoder
 states can decode a frame batch serially or through the optional Rayon path.
 
+The non-binary domain accepts `sgraph::Weighted<F>` topology and length-`q`
+log-reliability vectors. It provides exact WHT-domain sum-product, configurable
+Extended Min-Sum truncation, and the same flooding, layered, shuffled, and
+windowed schedule semantics. Its resident state is also allocation-free while
+decoding; its vector inner loops remain separate from the binary hot path.
+
 ## Usage
 
 The MSRV is Rust 1.89 (edition 2024).
 
 `bp-engine` is distributed through git only; it is not published to
-[crates.io](https://crates.io). It depends on `sgraph` and `simdispatch` by
-git, so depend on it the same way, and pin the same revisions across every crate
+[crates.io](https://crates.io). It depends on `fgf`, `sgraph`, and `simdispatch`
+by git, so depend on it the same way, and pin the same revisions across every crate
 you use so cargo resolves one copy — neighbour generation feeds downstream wire
 formats, so a floating dependency is a format-break risk.
 
@@ -105,12 +111,34 @@ println!("decoded {} frames", outcomes.len());
 changing any decoder. It uses a serial iterator without `parallel` and Rayon's
 indexed parallel iterator with it; callers supply one decoder state per frame.
 
+For GF(2^m), construct channel messages in stable field-element order and use a
+weighted graph:
+
+```rust
+use bp_engine::{QaryMessage, sum_product_check};
+use fgf::{Gf8, gf8};
+
+let incoming = [
+    QaryMessage::<Gf8>::certain(gf8::Elem::from_raw(7)).unwrap(),
+    QaryMessage::<Gf8>::uniform().unwrap(),
+];
+let outgoing =
+    sum_product_check(&incoming, &[gf8::Elem::ONE, gf8::Elem::ONE]).unwrap();
+assert_eq!(outgoing.len(), 2);
+```
+
+`WeightedMessageGraph::from_generator` materializes any
+`sgraph::NeighborGen<Weight = Weighted<F>>`; `NonBinaryDecoder` then consumes
+one `QaryMessage<F>` per variable. `NonBinaryAlgorithm::SumProduct` is exact.
+`ExtendedMinSum { retained }` keeps the strongest `retained` symbols after each
+max-plus convolution; `retained == q` is untruncated min-sum, not sum-product.
+
 ### Features
 
 | Feature | Result |
 | --- | --- |
-| `std` (default) | `simdispatch` runtime CPU detection and its process-wide backend cache |
-| `simd` (default, implies `std`) | Runtime-dispatched integer message kernels selected by `simdispatch` |
+| `std` (default) | Runtime CPU detection and process-wide backend caches in `simdispatch`/`fgf` |
+| `simd` (default, implies `std`) | Runtime-dispatched binary LLR and field-coefficient kernels |
 | `parallel` | frame-axis (batched-codeword) parallelism via `rayon`; off by default |
 | `--no-default-features` | `no_std` + `alloc`, portable scalar kernels |
 | `internals` | unstable implementation APIs, exempt from compatibility guarantees |

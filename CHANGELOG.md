@@ -11,8 +11,9 @@ to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Crate scaffold: manifest, lint posture (kernel-owner: `warn(unsafe_code)`,
   `deny(unsafe_op_in_unsafe_fn)`), the scope-boundary identity, and the
   hand-rolled `DecodeError` model.
-- Dependency wiring: `sgraph` (Tanner-graph topology) and `simdispatch` (SIMD
-  backend selection), both pinned by revision; `rayon` optional and off.
+- Dependency wiring: `fgf` (GF(2^m) arithmetic), `sgraph` (Tanner-graph
+  topology), and `simdispatch` (SIMD backend selection), all pinned by revision;
+  `rayon` optional and off.
 - Resident two-CSR message graphs built transactionally from `sgraph`
   generators and explicit parity-check matrices.
 - Saturating `i8`, `i16`, and `f32` LLR representations with fixed-point
@@ -33,3 +34,7 @@ to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Ordered frame-batch decoding with transactional input validation and
   independent resident decoder states; the default path is serial and the
   optional `parallel` feature distributes frames through Rayon.
+- Separate non-binary decoding over `sgraph::Weighted<F>` with length-`q`
+  log-reliability messages, WHT-domain sum-product, Extended Min-Sum
+  truncation, reusable allocation-free schedule state, and a published GF(256)
+  waterfall fixture.
