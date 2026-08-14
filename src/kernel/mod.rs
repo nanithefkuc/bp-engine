@@ -71,6 +71,29 @@ pub fn min_sum_i8(inbox: &mut [i8], normalization: f32, offset: f32) {
     }
 }
 
+/// Dispatch the selected compressed min-sum kernel without its scalar crossover.
+#[cfg(feature = "internals")]
+#[doc(hidden)]
+pub fn forced_min_sum_i8(inbox: &mut [i8], normalization: f32, offset: f32) {
+    if inbox.len() < 2 {
+        scalar::min_sum_i8(inbox, normalization, offset);
+        return;
+    }
+    match backend() {
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        Backend::V3 => x86::min_sum_avx2_forced(inbox, normalization, offset),
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        Backend::V2 => x86::min_sum_sse41_forced(inbox, normalization, offset),
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        Backend::V1 => x86::min_sum_sse2_forced(inbox, normalization, offset),
+        #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+        Backend::Neon => aarch64::min_sum_neon_forced(inbox, normalization, offset),
+        #[cfg(all(feature = "simd", target_arch = "wasm32"))]
+        Backend::Wasm128 => wasm::min_sum_simd128_forced(inbox, normalization, offset),
+        _ => scalar::min_sum_i8(inbox, normalization, offset),
+    }
+}
+
 /// Subtract finite incoming `i8` messages from finite posterior messages.
 #[doc(hidden)]
 pub fn finite_extrinsic_sub_i8(posterior: &mut [i8], incoming: &[i8]) {

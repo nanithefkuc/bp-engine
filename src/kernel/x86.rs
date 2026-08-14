@@ -17,7 +17,8 @@ const LANES_16: [i8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 
 /// Compressed min-sum with 32-byte AVX2 output lanes.
 pub fn min_sum_avx2(inbox: &mut [i8], normalization: f32, offset: f32) {
-    if inbox.len() < 32 {
+    // The forced V3 twin is 1.030x scalar at degree 2; see BENCHMARKS.md.
+    if inbox.len() < 2 {
         super::scalar::min_sum_i8(inbox, normalization, offset);
         return;
     }
@@ -25,9 +26,16 @@ pub fn min_sum_avx2(inbox: &mut [i8], normalization: f32, offset: f32) {
     unsafe { min_sum_avx2_impl(inbox, normalization, offset) }
 }
 
+#[cfg(feature = "internals")]
+pub(super) fn min_sum_avx2_forced(inbox: &mut [i8], normalization: f32, offset: f32) {
+    // SAFETY: the V3 dispatch arm proves AVX2 support.
+    unsafe { min_sum_avx2_impl(inbox, normalization, offset) }
+}
+
 #[target_feature(enable = "avx2")]
 unsafe fn min_sum_avx2_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
     let state = i8_check_state(inbox);
+    let minimum_index = state.minimum_index();
     let minimum = adjusted_i8_magnitude(state.minimum, normalization, offset);
     let second = adjusted_i8_magnitude(state.second, normalization, offset);
     let vector_len = inbox.len() & !31;
@@ -40,12 +48,12 @@ unsafe fn min_sum_avx2_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
             let negative = _mm256_cmpgt_epi8(_mm256_setzero_si256(), input);
             let parity = _mm256_set1_epi8(if state.negative_parity { -1 } else { 0 });
             let output_sign = _mm256_xor_si256(negative, parity);
-            let argmin = if (position..position + 32).contains(&state.minimum_index) {
+            let argmin = if (position..position + 32).contains(&minimum_index) {
                 let lanes = _mm256_loadu_si256(LANES_32.as_ptr().cast());
                 _mm256_cmpeq_epi8(
                     lanes,
                     _mm256_set1_epi8(
-                        i8::try_from(state.minimum_index - position).expect("AVX2 lane offset"),
+                        i8::try_from(minimum_index - position).expect("AVX2 lane offset"),
                     ),
                 )
             } else {
@@ -69,6 +77,8 @@ unsafe fn min_sum_avx2_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
 
 /// Compressed min-sum with 16-byte SSE4.1 output lanes.
 pub fn min_sum_sse41(inbox: &mut [i8], normalization: f32, offset: f32) {
+    // A degree-16 cutoff is 1.049x the degree-4 twin on the standard QC graph;
+    // see BENCHMARKS.md.
     if inbox.len() < 16 {
         super::scalar::min_sum_i8(inbox, normalization, offset);
         return;
@@ -77,9 +87,16 @@ pub fn min_sum_sse41(inbox: &mut [i8], normalization: f32, offset: f32) {
     unsafe { min_sum_sse41_impl(inbox, normalization, offset) }
 }
 
+#[cfg(feature = "internals")]
+pub(super) fn min_sum_sse41_forced(inbox: &mut [i8], normalization: f32, offset: f32) {
+    // SAFETY: the V2 dispatch arm proves SSE4.1 support.
+    unsafe { min_sum_sse41_impl(inbox, normalization, offset) }
+}
+
 #[target_feature(enable = "sse4.1")]
 unsafe fn min_sum_sse41_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
     let state = i8_check_state(inbox);
+    let minimum_index = state.minimum_index();
     let minimum = adjusted_i8_magnitude(state.minimum, normalization, offset);
     let second = adjusted_i8_magnitude(state.second, normalization, offset);
     let vector_len = inbox.len() & !15;
@@ -92,13 +109,11 @@ unsafe fn min_sum_sse41_impl(inbox: &mut [i8], normalization: f32, offset: f32) 
             let negative = _mm_cmpgt_epi8(_mm_setzero_si128(), input);
             let parity = _mm_set1_epi8(if state.negative_parity { -1 } else { 0 });
             let output_sign = _mm_xor_si128(negative, parity);
-            let argmin = if (position..position + 16).contains(&state.minimum_index) {
+            let argmin = if (position..position + 16).contains(&minimum_index) {
                 let lanes = _mm_loadu_si128(LANES_16.as_ptr().cast());
                 _mm_cmpeq_epi8(
                     lanes,
-                    _mm_set1_epi8(
-                        i8::try_from(state.minimum_index - position).expect("SSE lane offset"),
-                    ),
+                    _mm_set1_epi8(i8::try_from(minimum_index - position).expect("SSE lane offset")),
                 )
             } else {
                 _mm_setzero_si128()
@@ -120,6 +135,7 @@ unsafe fn min_sum_sse41_impl(inbox: &mut [i8], normalization: f32, offset: f32) 
 
 /// Compressed min-sum with baseline 16-byte SSE2 output lanes.
 pub fn min_sum_sse2(inbox: &mut [i8], normalization: f32, offset: f32) {
+    // The forced V1 twin is 1.053x scalar at degree 16; see BENCHMARKS.md.
     if inbox.len() < 16 {
         super::scalar::min_sum_i8(inbox, normalization, offset);
         return;
@@ -128,9 +144,16 @@ pub fn min_sum_sse2(inbox: &mut [i8], normalization: f32, offset: f32) {
     unsafe { min_sum_sse2_impl(inbox, normalization, offset) }
 }
 
+#[cfg(feature = "internals")]
+pub(super) fn min_sum_sse2_forced(inbox: &mut [i8], normalization: f32, offset: f32) {
+    // SAFETY: the V1 dispatch arm proves SSE2 support.
+    unsafe { min_sum_sse2_impl(inbox, normalization, offset) }
+}
+
 #[target_feature(enable = "sse2")]
 unsafe fn min_sum_sse2_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
     let state = i8_check_state(inbox);
+    let minimum_index = state.minimum_index();
     let minimum = adjusted_i8_magnitude(state.minimum, normalization, offset);
     let second = adjusted_i8_magnitude(state.second, normalization, offset);
     let vector_len = inbox.len() & !15;
@@ -143,13 +166,11 @@ unsafe fn min_sum_sse2_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
             let negative = _mm_cmpgt_epi8(_mm_setzero_si128(), input);
             let parity = _mm_set1_epi8(if state.negative_parity { -1 } else { 0 });
             let output_sign = _mm_xor_si128(negative, parity);
-            let argmin = if (position..position + 16).contains(&state.minimum_index) {
+            let argmin = if (position..position + 16).contains(&minimum_index) {
                 let lanes = _mm_loadu_si128(LANES_16.as_ptr().cast());
                 _mm_cmpeq_epi8(
                     lanes,
-                    _mm_set1_epi8(
-                        i8::try_from(state.minimum_index - position).expect("SSE lane offset"),
-                    ),
+                    _mm_set1_epi8(i8::try_from(minimum_index - position).expect("SSE lane offset")),
                 )
             } else {
                 _mm_setzero_si128()

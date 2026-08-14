@@ -30,12 +30,31 @@ fn active_backend_matches_scalar_for_lanes_and_tails() {
         for &(normalization, offset) in &[(1.0, 0.0), (1.0, 1.0), (0.75, 0.0), (1.0, 0.25)] {
             let mut expected = fixture(len, 0x4250_4b45_524e_454c ^ len as u64);
             let mut actual = expected.clone();
+            let mut forced = expected.clone();
             kernel::scalar::min_sum_i8(&mut expected, normalization, offset);
             kernel::min_sum_i8(&mut actual, normalization, offset);
+            kernel::forced_min_sum_i8(&mut forced, normalization, offset);
             assert_eq!(
                 actual, expected,
                 "len={len}, norm={normalization}, offset={offset}"
             );
+            assert_eq!(
+                forced, expected,
+                "forced len={len}, norm={normalization}, offset={offset}"
+            );
+        }
+    }
+}
+
+#[test]
+fn packed_and_wide_check_state_twins_are_byte_identical() {
+    for len in 0..=257 {
+        for &(normalization, offset) in &[(1.0, 0.0), (1.0, 1.0), (0.75, 0.0)] {
+            let mut wide = fixture(len, 0x5354_4154_4554_574e ^ len as u64);
+            let mut packed = wide.clone();
+            kernel::scalar::min_sum_i8_wide_state(&mut wide, normalization, offset);
+            kernel::scalar::min_sum_i8(&mut packed, normalization, offset);
+            assert_eq!(packed, wide, "len={len}");
         }
     }
 }

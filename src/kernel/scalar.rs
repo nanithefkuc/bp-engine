@@ -2,18 +2,28 @@
 
 use crate::Llr;
 
+// The wide-usize twin is retained below. Packed was 1.112x at degree 6 and
+// 1.220x at degree 64; see the check-state-layout table in BENCHMARKS.md.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
 pub(crate) struct I8CheckState {
+    pub(crate) minimum_index: u32,
     pub(crate) minimum: u8,
     pub(crate) second: u8,
-    pub(crate) minimum_index: usize,
     pub(crate) negative_parity: bool,
+}
+
+impl I8CheckState {
+    #[inline]
+    pub(crate) fn minimum_index(self) -> usize {
+        usize::try_from(self.minimum_index).expect("u32 check index fits usize")
+    }
 }
 
 pub(crate) fn i8_check_state(inbox: &[i8]) -> I8CheckState {
     let mut minimum = u8::MAX;
     let mut second = u8::MAX;
-    let mut minimum_index = 0usize;
+    let mut minimum_index = 0u32;
     let mut negative_parity = false;
     for (index, &value) in inbox.iter().enumerate() {
         negative_parity ^= value < 0;
@@ -21,15 +31,15 @@ pub(crate) fn i8_check_state(inbox: &[i8]) -> I8CheckState {
         if magnitude < minimum {
             second = minimum;
             minimum = magnitude;
-            minimum_index = index;
+            minimum_index = u32::try_from(index).expect("check degree fits u32");
         } else if magnitude < second {
             second = magnitude;
         }
     }
     I8CheckState {
+        minimum_index,
         minimum,
         second,
-        minimum_index,
         negative_parity,
     }
 }
@@ -53,7 +63,7 @@ pub(crate) fn write_i8_from_state(
     let minimum = adjusted_i8_magnitude(state.minimum, normalization, offset);
     let second = adjusted_i8_magnitude(state.second, normalization, offset);
     for (relative, output) in inbox.iter_mut().enumerate() {
-        let magnitude = if start + relative == state.minimum_index {
+        let magnitude = if start + relative == state.minimum_index() {
             second
         } else {
             minimum
@@ -74,6 +84,72 @@ pub fn min_sum_i8(inbox: &mut [i8], normalization: f32, offset: f32) {
     }
     let state = i8_check_state(inbox);
     write_i8_from_state(inbox, 0, state, normalization, offset);
+}
+
+#[cfg(feature = "internals")]
+#[derive(Debug, Clone, Copy)]
+struct WideI8CheckState {
+    minimum: u8,
+    second: u8,
+    minimum_index: usize,
+    negative_parity: bool,
+}
+
+#[cfg(feature = "internals")]
+fn wide_i8_check_state(inbox: &[i8]) -> WideI8CheckState {
+    let mut minimum = u8::MAX;
+    let mut second = u8::MAX;
+    let mut minimum_index = 0usize;
+    let mut negative_parity = false;
+    for (index, &value) in inbox.iter().enumerate() {
+        negative_parity ^= value < 0;
+        let magnitude = value.unsigned_abs();
+        if magnitude < minimum {
+            second = minimum;
+            minimum = magnitude;
+            minimum_index = index;
+        } else if magnitude < second {
+            second = magnitude;
+        }
+    }
+    WideI8CheckState {
+        minimum,
+        second,
+        minimum_index,
+        negative_parity,
+    }
+}
+
+#[cfg(feature = "internals")]
+fn write_i8_from_wide_state(
+    inbox: &mut [i8],
+    state: WideI8CheckState,
+    normalization: f32,
+    offset: f32,
+) {
+    let minimum = adjusted_i8_magnitude(state.minimum, normalization, offset);
+    let second = adjusted_i8_magnitude(state.second, normalization, offset);
+    for (index, output) in inbox.iter_mut().enumerate() {
+        let magnitude = if index == state.minimum_index {
+            second
+        } else {
+            minimum
+        };
+        let negative = state.negative_parity ^ output.is_negative();
+        *output = if negative { -magnitude } else { magnitude };
+    }
+}
+
+/// Portable compressed min-sum using the wide state-layout twin.
+#[cfg(feature = "internals")]
+#[doc(hidden)]
+pub fn min_sum_i8_wide_state(inbox: &mut [i8], normalization: f32, offset: f32) {
+    if inbox.len() < 2 {
+        min_sum_i8(inbox, normalization, offset);
+        return;
+    }
+    let state = wide_i8_check_state(inbox);
+    write_i8_from_wide_state(inbox, state, normalization, offset);
 }
 
 /// Portable element-wise extrinsic subtraction reference.

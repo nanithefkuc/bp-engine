@@ -10,7 +10,7 @@ const LANES: [i8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Compressed min-sum with 16-byte WebAssembly SIMD lanes.
 pub fn min_sum_simd128(inbox: &mut [i8], normalization: f32, offset: f32) {
-    if inbox.len() < 16 {
+    if inbox.len() < 2 {
         super::scalar::min_sum_i8(inbox, normalization, offset);
         return;
     }
@@ -18,9 +18,16 @@ pub fn min_sum_simd128(inbox: &mut [i8], normalization: f32, offset: f32) {
     unsafe { min_sum_simd128_impl(inbox, normalization, offset) }
 }
 
+#[cfg(feature = "internals")]
+pub(super) fn min_sum_simd128_forced(inbox: &mut [i8], normalization: f32, offset: f32) {
+    // SAFETY: this module is reachable only in a `+simd128` build.
+    unsafe { min_sum_simd128_impl(inbox, normalization, offset) }
+}
+
 #[target_feature(enable = "simd128")]
 unsafe fn min_sum_simd128_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
     let state = i8_check_state(inbox);
+    let minimum_index = state.minimum_index();
     let minimum = adjusted_i8_magnitude(state.minimum, normalization, offset);
     let second = adjusted_i8_magnitude(state.second, normalization, offset);
     let vector_len = inbox.len() & !15;
@@ -33,12 +40,10 @@ unsafe fn min_sum_simd128_impl(inbox: &mut [i8], normalization: f32, offset: f32
             let negative = i8x16_lt(input, i8x16_splat(0));
             let parity = i8x16_splat(if state.negative_parity { -1 } else { 0 });
             let output_sign = v128_xor(negative, parity);
-            let argmin = if (position..position + 16).contains(&state.minimum_index) {
+            let argmin = if (position..position + 16).contains(&minimum_index) {
                 i8x16_eq(
                     v128_load(LANES.as_ptr().cast()),
-                    i8x16_splat(
-                        i8::try_from(state.minimum_index - position).expect("Wasm lane offset"),
-                    ),
+                    i8x16_splat(i8::try_from(minimum_index - position).expect("Wasm lane offset")),
                 )
             } else {
                 i8x16_splat(0)

@@ -10,7 +10,7 @@ const LANES: [i8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Compressed min-sum with 16-byte NEON output lanes.
 pub fn min_sum_neon(inbox: &mut [i8], normalization: f32, offset: f32) {
-    if inbox.len() < 16 {
+    if inbox.len() < 2 {
         super::scalar::min_sum_i8(inbox, normalization, offset);
         return;
     }
@@ -18,9 +18,16 @@ pub fn min_sum_neon(inbox: &mut [i8], normalization: f32, offset: f32) {
     unsafe { min_sum_neon_impl(inbox, normalization, offset) }
 }
 
+#[cfg(feature = "internals")]
+pub(super) fn min_sum_neon_forced(inbox: &mut [i8], normalization: f32, offset: f32) {
+    // SAFETY: the Neon dispatch arm proves NEON support.
+    unsafe { min_sum_neon_impl(inbox, normalization, offset) }
+}
+
 #[target_feature(enable = "neon")]
 unsafe fn min_sum_neon_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
     let state = i8_check_state(inbox);
+    let minimum_index = state.minimum_index();
     let minimum = adjusted_i8_magnitude(state.minimum, normalization, offset);
     let second = adjusted_i8_magnitude(state.second, normalization, offset);
     let vector_len = inbox.len() & !15;
@@ -33,12 +40,10 @@ unsafe fn min_sum_neon_impl(inbox: &mut [i8], normalization: f32, offset: f32) {
             let negative = vcltq_s8(input, vdupq_n_s8(0));
             let parity = vdupq_n_u8(if state.negative_parity { u8::MAX } else { 0 });
             let output_sign = veorq_u8(negative, parity);
-            let argmin = if (position..position + 16).contains(&state.minimum_index) {
+            let argmin = if (position..position + 16).contains(&minimum_index) {
                 vceqq_s8(
                     vld1q_s8(LANES.as_ptr()),
-                    vdupq_n_s8(
-                        i8::try_from(state.minimum_index - position).expect("NEON lane offset"),
-                    ),
+                    vdupq_n_s8(i8::try_from(minimum_index - position).expect("NEON lane offset")),
                 )
             } else {
                 vdupq_n_u8(0)
