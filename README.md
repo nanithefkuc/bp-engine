@@ -43,7 +43,8 @@ quantization. Decoder state is reusable and allocation-free after construction.
 Flooding is the measured general-CSR default, and syndrome early termination
 checks every second iteration by default with a per-decoder cadence override.
 Runtime-dispatched integer kernels cover x86 SSE2/SSE4.1/AVX2, AArch64 NEON,
-and WebAssembly `simd128`, with a portable scalar fallback.
+and WebAssembly `simd128`, with a portable scalar fallback. Independent decoder
+states can decode a frame batch serially or through the optional Rayon path.
 
 ## Usage
 
@@ -61,7 +62,7 @@ bp-engine = { git = "https://github.com/nanithefkuc/bp-engine" }
 ```
 
 ```rust
-use bp_engine::{Decoder, MessageGraph, Schedule, SingleParity};
+use bp_engine::{Decoder, MessageGraph, Schedule, SingleParity, decode_batch};
 use sgraph::ExplicitMatrix;
 
 let parity = ExplicitMatrix::new(
@@ -72,7 +73,7 @@ let parity = ExplicitMatrix::new(
 .unwrap();
 let graph = MessageGraph::from_explicit(&parity).unwrap();
 let mut decoder = Decoder::new(
-    graph,
+    graph.clone(),
     SingleParity::offset_min_sum(0.25),
     Schedule::Layered,
     20,
@@ -80,7 +81,29 @@ let mut decoder = Decoder::new(
 .unwrap();
 let outcome = decoder.decode(&[1.4, -0.2, 0.8, 1.7, 0.9]).unwrap();
 println!("converged: {}, hard bits: {:?}", outcome.converged, outcome.hard);
+
+let channels = vec![
+    vec![1.4, -0.2, 0.8, 1.7, 0.9],
+    vec![0.7, 1.1, -0.4, 1.3, 0.6],
+];
+let mut decoders = (0..channels.len())
+    .map(|_| {
+        Decoder::new(
+            graph.clone(),
+            SingleParity::offset_min_sum(0.25),
+            Schedule::Flooding,
+            20,
+        )
+        .unwrap()
+    })
+    .collect::<Vec<_>>();
+let outcomes = decode_batch(&mut decoders, &channels).unwrap();
+println!("decoded {} frames", outcomes.len());
 ```
+
+`decode_batch` preserves frame order and validates the whole batch before
+changing any decoder. It uses a serial iterator without `parallel` and Rayon's
+indexed parallel iterator with it; callers supply one decoder state per frame.
 
 ### Features
 

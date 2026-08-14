@@ -30,3 +30,6 @@ to adhere to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Measured scalar/SIMD cutoffs, a packed compressed-check state, a flooding
   general-CSR default, and configurable every-other-iteration syndrome checks,
   with compiled A/B twins and recorded crossover benchmarks.
+- Ordered frame-batch decoding with transactional input validation and
+  independent resident decoder states; the default path is serial and the
+  optional `parallel` feature distributes frames through Rayon.

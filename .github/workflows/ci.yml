@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    name: fmt, clippy, test, doc
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo clippy --all-targets --no-default-features -- -D warnings
+      - run: cargo test
+      - run: cargo test --all-features
+      - run: cargo test --no-default-features
+      - name: serial and parallel batch twins
+        run: |
+          cargo test --no-default-features --test batch
+          cargo test --no-default-features --features parallel --test batch
+      - name: forced backend twins
+        run: |
+          for backend in v3 v2 v1 scalar; do
+            SIMD_BACKEND=$backend cargo test --all-features --test kernels --test batch
+          done
+      - run: cargo doc --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  cross:
+    name: cross-build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-unknown-linux-gnu, wasm32-wasip1]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --target ${{ matrix.target }} --no-default-features
+      - name: compile Wasm tests
+        if: matrix.target == 'wasm32-wasip1'
+        run: cargo test --target wasm32-wasip1 --all-features --no-run
+        env:
+          RUSTFLAGS: -D warnings -C target-feature=+simd128
+
+  msrv:
+    name: msrv 1.89.0
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - run: cargo build --all-features
+
+  deps:
+    name: dependency boundary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: assert dependency set
+        run: |
+          base=$(cargo tree --no-default-features --edges normal --depth 1 --prefix none --no-dedupe \
+                   | awk 'NF {print $1}' | sort -u | grep -v '^bp-engine$' || true)
+          parallel=$(cargo tree --no-default-features --features parallel --edges normal --depth 1 --prefix none --no-dedupe \
+                       | awk 'NF {print $1}' | sort -u | grep -v '^bp-engine$' || true)
+          echo "base direct dependencies: $base"
+          echo "parallel direct dependencies: $parallel"
+          if [ "$base" != "$(printf 'sgraph\nsimdispatch')" ]; then
+            echo "::error::unexpected base dependencies: $base"
+            exit 1
+          fi
+          if [ "$parallel" != "$(printf 'rayon\nsgraph\nsimdispatch')" ]; then
+            echo "::error::unexpected parallel dependencies: $parallel"
+            exit 1
+          fi
+          if cargo tree --no-default-features --edges normal --prefix none \
+               | awk 'NF {print $1}' | grep -qx rayon; then
+            echo "::error::rayon entered without the parallel feature"
+            exit 1
+          fi
