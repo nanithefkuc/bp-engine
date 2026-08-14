@@ -36,6 +36,37 @@ pub enum DecodeError {
         /// Number of independent decoder states supplied.
         decoders: usize,
     },
+    /// A q-ary channel vector count does not match the graph variable count.
+    MessageCountMismatch {
+        /// Number of channel messages supplied.
+        got: usize,
+        /// Number of variable nodes expected.
+        expected: usize,
+    },
+    /// A reliability vector does not contain exactly one entry per field element.
+    MessageLenMismatch {
+        /// Number of reliability entries supplied.
+        got: usize,
+        /// Field order and required entry count.
+        expected: usize,
+    },
+    /// A reliability entry is NaN, positive infinity, or every symbol is impossible.
+    InvalidReliability {
+        /// Index at which validation failed.
+        index: usize,
+    },
+    /// A direct q-ary check description supplied a zero edge coefficient.
+    ZeroCoefficient {
+        /// Edge position containing zero.
+        edge: usize,
+    },
+    /// An EMS active-set size is zero or exceeds the field order.
+    RetainedCountOutOfRange {
+        /// Requested active symbol count.
+        retained: usize,
+        /// Number of symbols in the field.
+        order: usize,
+    },
     /// A geometry product overflowed `usize` while sizing message storage.
     GeometryOverflow {
         /// The dimension whose product overflowed.
@@ -57,6 +88,23 @@ impl fmt::Display for DecodeError {
                 f,
                 "channel batch length {channels} does not match decoder count {decoders}"
             ),
+            Self::MessageCountMismatch { got, expected } => write!(
+                f,
+                "channel message count {got} does not match graph variable count {expected}"
+            ),
+            Self::MessageLenMismatch { got, expected } => write!(
+                f,
+                "reliability vector length {got} does not match field order {expected}"
+            ),
+            Self::InvalidReliability { index } => {
+                write!(f, "invalid q-ary reliability at index {index}")
+            }
+            Self::ZeroCoefficient { edge } => {
+                write!(f, "q-ary check coefficient at edge {edge} is zero")
+            }
+            Self::RetainedCountOutOfRange { retained, order } => {
+                write!(f, "EMS retained count {retained} is outside 1..={order}")
+            }
             Self::GeometryOverflow { rows, cols } => {
                 write!(f, "message storage geometry {rows}x{cols} overflows usize")
             }

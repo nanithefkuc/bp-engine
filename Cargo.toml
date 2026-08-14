@@ -22,9 +22,9 @@ path = "src/lib.rs"
 default = ["std", "simd"]
 # Standard library. Required for `simdispatch` runtime CPU detection and the
 # process-wide backend cache; a `simd`-without-`std` build resolves to scalar.
-std = ["simdispatch/std", "sgraph/std"]
+std = ["fgf/std", "simdispatch/std", "sgraph/std"]
 # The crate's own runtime-dispatched LLR message-passing kernels. Implies `std`.
-simd = ["std", "sgraph/simd"]
+simd = ["std", "fgf/simd", "sgraph/simd"]
 # Optional frame-axis (batched-codeword) parallelism. Off by default; the
 # dependency must not enter default or no-std builds.
 parallel = ["std", "dep:rayon"]
@@ -37,6 +37,9 @@ internals = []
 # tag, matching every other kernel-owning crate in the stack. Swap this rev with
 # the dependents in the same sitting.
 simdispatch = { git = "https://github.com/nanithefkuc/simdispatch", rev = "5940194107384953cd8cd9f45c8d902b26d5686e", default-features = false }
+# GF(2^m) scalar arithmetic and packed coefficient permutations for q-ary BP.
+# Pinned to the same revision as `sgraph` so Cargo resolves one field crate.
+fgf = { git = "https://github.com/nanithefkuc/fgf", rev = "d0e331cec2e6ae5645e529597fa913db467a44cd", default-features = false }
 # Tanner-graph topology, neighbour generation, and adjacency. Pinned by rev: a
 # floating dependency is a format-break risk when the dependency feeds
 # deterministic edge sets. Pin the same rev as the rest of the stack.

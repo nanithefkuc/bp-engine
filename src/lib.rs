@@ -65,6 +65,7 @@ pub mod kernel;
 #[cfg(not(feature = "internals"))]
 mod kernel;
 pub mod llr;
+pub mod nonbinary;
 
 pub use crate::decode::{
     CheckNode, Decoder, OMS_BETA_F32, OMS_BETA_I8, OMS_BETA_I16, Outcome, Schedule, SingleParity,
@@ -74,6 +75,12 @@ pub use crate::graph::{GraphBuildScratch, MessageGraph};
 pub use crate::llr::{
     I8_SCALE, I16_SCALE, Llr, QUASI_GROWTH, QUASI_THRESHOLD, QuasiUniformQuantizer,
     UniformQuantizer, awgn_llr, bec_llr, bsc_llr,
+};
+#[cfg(feature = "internals")]
+pub use crate::nonbinary::naive_sum_product_check;
+pub use crate::nonbinary::{
+    NonBinaryAlgorithm, NonBinaryDecoder, NonBinaryOutcome, QaryMessage, WeightedMessageGraph,
+    extended_min_sum_check, sum_product_check,
 };
 
 pub use crate::error::DecodeError;

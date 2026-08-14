@@ -63,6 +63,7 @@ name = "bp-engine"
 version = "0.0.0"
 dependencies = [
  "criterion",
+ "fgf",
  "rayon",
  "sgraph",
  "simdispatch",

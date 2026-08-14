@@ -79,11 +79,11 @@ jobs:
                        | awk 'NF {print $1}' | sort -u | grep -v '^bp-engine$' || true)
           echo "base direct dependencies: $base"
           echo "parallel direct dependencies: $parallel"
-          if [ "$base" != "$(printf 'sgraph\nsimdispatch')" ]; then
+          if [ "$base" != "$(printf 'fgf\nsgraph\nsimdispatch')" ]; then
             echo "::error::unexpected base dependencies: $base"
             exit 1
           fi
-          if [ "$parallel" != "$(printf 'rayon\nsgraph\nsimdispatch')" ]; then
+          if [ "$parallel" != "$(printf 'fgf\nrayon\nsgraph\nsimdispatch')" ]; then
             echo "::error::unexpected parallel dependencies: $parallel"
             exit 1
           fi
