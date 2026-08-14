@@ -10,7 +10,7 @@ const LANES: [i8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 /// Compressed min-sum with 16-byte WebAssembly SIMD lanes.
 pub fn min_sum_simd128(inbox: &mut [i8], normalization: f32, offset: f32) {
-    if inbox.len() < 2 {
+    if inbox.len() < 16 {
         super::scalar::min_sum_i8(inbox, normalization, offset);
         return;
     }
@@ -56,4 +56,58 @@ unsafe fn min_sum_simd128_impl(inbox: &mut [i8], normalization: f32, offset: f32
         normalization,
         offset,
     );
+}
+
+/// Saturating `i8` extrinsic subtraction with 16-byte WebAssembly SIMD lanes.
+pub fn extrinsic_sub_simd128(posterior: &mut [i8], incoming: &[i8]) {
+    assert_eq!(posterior.len(), incoming.len());
+    // SAFETY: this module is reachable only in a `+simd128` build.
+    unsafe { extrinsic_sub_simd128_impl(posterior, incoming) }
+}
+
+#[target_feature(enable = "simd128")]
+unsafe fn extrinsic_sub_simd128_impl(posterior: &mut [i8], incoming: &[i8]) {
+    let vector_len = posterior.len() & !15;
+    let maximum = i8x16_splat(63);
+    let minimum = i8x16_splat(-63);
+    let mut position = 0usize;
+    while position < vector_len {
+        // SAFETY: every load/store stays within this 16-byte chunk.
+        unsafe {
+            let destination = v128_load(posterior.as_ptr().add(position).cast());
+            let source = v128_load(incoming.as_ptr().add(position).cast());
+            let difference = i8x16_sub_sat(destination, source);
+            let clamped = i8x16_max(minimum, i8x16_min(maximum, difference));
+            v128_store(posterior.as_mut_ptr().add(position).cast(), clamped);
+        }
+        position += 16;
+    }
+    super::scalar::extrinsic_sub(&mut posterior[vector_len..], &incoming[vector_len..]);
+}
+
+/// Test `i8` lanes for known-bit sentinels with WebAssembly SIMD.
+#[must_use]
+pub fn all_finite_simd128(values: &[i8]) -> bool {
+    // SAFETY: this module is reachable only in a `+simd128` build.
+    unsafe { all_finite_simd128_impl(values) }
+}
+
+#[target_feature(enable = "simd128")]
+unsafe fn all_finite_simd128_impl(values: &[i8]) -> bool {
+    let vector_len = values.len() & !15;
+    let positive = i8x16_splat(127);
+    let negative = i8x16_splat(-127);
+    let mut position = 0usize;
+    while position < vector_len {
+        // SAFETY: `position + 16 <= vector_len <= values.len()`.
+        let lanes = unsafe { v128_load(values.as_ptr().add(position).cast()) };
+        let sentinel = v128_or(i8x16_eq(lanes, positive), i8x16_eq(lanes, negative));
+        if v128_any_true(sentinel) {
+            return false;
+        }
+        position += 16;
+    }
+    values[vector_len..]
+        .iter()
+        .all(|value| value.unsigned_abs() != 127)
 }

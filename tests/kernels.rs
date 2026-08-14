@@ -41,6 +41,37 @@ fn active_backend_matches_scalar_for_lanes_and_tails() {
 }
 
 #[test]
+fn active_backend_matches_scalar_for_finite_extrinsic_subtraction() {
+    for len in 0..=257 {
+        let mut expected = fixture(len, 0x4558_5452_494e_5349 ^ len as u64)
+            .into_iter()
+            .map(|value| value.clamp(-63, 63))
+            .collect::<Vec<_>>();
+        let mut actual = expected.clone();
+        let incoming = fixture(len, 0x434f_4d50_5245_5353 ^ len as u64)
+            .into_iter()
+            .map(|value| value.clamp(-63, 63))
+            .collect::<Vec<_>>();
+        kernel::scalar::extrinsic_sub(&mut expected, &incoming);
+        kernel::finite_extrinsic_sub_i8(&mut actual, &incoming);
+        assert_eq!(actual, expected, "len={len}");
+    }
+}
+
+#[test]
+fn active_backend_finds_sentinels_in_every_lane_and_tail() {
+    for len in 0..=65 {
+        let mut values = vec![0i8; len];
+        assert!(kernel::all_finite_i8(&values));
+        for index in 0..len {
+            values[index] = if index.is_multiple_of(2) { 127 } else { -127 };
+            assert!(!kernel::all_finite_i8(&values), "len={len}, index={index}");
+            values[index] = 0;
+        }
+    }
+}
+
+#[test]
 fn forced_backend_is_the_active_supported_tier() {
     assert!(BP_ENGINE_TIERS.contains(&kernel::backend()));
     let Ok(requested) = std::env::var("SIMD_BACKEND") else {

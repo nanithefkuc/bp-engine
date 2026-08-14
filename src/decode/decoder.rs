@@ -245,6 +245,14 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
             self.check_message[range].copy_from_slice(&self.check_scratch[..degree]);
         }
 
+        if !self.check.self_corrected()
+            && L::all_finite(channel)
+            && L::all_finite(&self.check_message)
+        {
+            self.finite_flooding_variables(channel);
+            return;
+        }
+
         for variable in 0..self.graph.variable_count() {
             let variable_index = usize::try_from(variable).expect("validated variable count");
             let edges = self
@@ -306,6 +314,25 @@ impl<L: Llr, C: CheckNode<L>> Decoder<L, C> {
                 };
             }
         }
+    }
+
+    fn finite_flooding_variables(&mut self, channel: &[L]) {
+        for variable in 0..self.graph.variable_count() {
+            let variable_index = usize::try_from(variable).expect("validated variable count");
+            let edges = self
+                .graph
+                .variable_edges(variable)
+                .expect("validated variable");
+            let posterior =
+                aggregate_variable(channel[variable_index], edges, &self.check_message, None);
+            self.aposteriori[variable_index] = posterior;
+            self.hard[variable_index] = u8::from(posterior.is_negative());
+            for &edge in edges {
+                self.variable_message[usize::try_from(edge).expect("validated edge count")] =
+                    posterior;
+            }
+        }
+        L::extrinsic_sub_update(&mut self.variable_message, &self.check_message);
     }
 
     fn layered_iteration(&mut self, channel: &[L], span: u32) {

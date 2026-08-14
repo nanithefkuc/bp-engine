@@ -76,6 +76,22 @@ pub fn min_sum_i8(inbox: &mut [i8], normalization: f32, offset: f32) {
     write_i8_from_state(inbox, 0, state, normalization, offset);
 }
 
+/// Portable element-wise extrinsic subtraction reference.
+#[doc(hidden)]
+pub fn extrinsic_sub<L: Llr>(posterior: &mut [L], incoming: &[L]) {
+    assert_eq!(posterior.len(), incoming.len());
+    for (destination, source) in posterior.iter_mut().zip(incoming) {
+        *destination = destination.saturating_sub(*source);
+    }
+}
+
+/// Portable known-bit sentinel scan.
+#[doc(hidden)]
+#[must_use]
+pub fn all_finite<L: Llr>(values: &[L]) -> bool {
+    values.iter().all(|value| !value.is_infinite())
+}
+
 pub(crate) fn min_sum<L: Llr>(inbox: &mut [L], normalization: f32, offset: f32) {
     if inbox.is_empty() {
         return;

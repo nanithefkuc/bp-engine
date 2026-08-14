@@ -37,10 +37,21 @@ pub trait Llr: Copy + Default + Debug + PartialEq + Send + Sync + 'static {
     /// Apply the representation's min-sum kernel in place.
     #[doc(hidden)]
     fn min_sum_update(inbox: &mut [Self], normalization: f32, offset: f32);
+    /// Subtract incoming messages from repeated posterior messages in place.
+    #[doc(hidden)]
+    fn extrinsic_sub_update(posterior: &mut [Self], incoming: &[Self]) {
+        crate::kernel::scalar::extrinsic_sub(posterior, incoming);
+    }
+    /// Test whether a slice contains no known-bit sentinels.
+    #[doc(hidden)]
+    #[must_use]
+    fn all_finite(values: &[Self]) -> bool {
+        crate::kernel::scalar::all_finite(values)
+    }
 }
 
 macro_rules! impl_integer_llr {
-    ($ty:ty, $max:expr, $infinity:expr, $update:expr) => {
+    ($ty:ty, $max:expr, $infinity:expr, $update:expr, $extrinsic:expr, $finite:expr) => {
         impl Llr for $ty {
             const MAX: Self = $max;
             const INFINITY: Self = $infinity;
@@ -114,14 +125,38 @@ macro_rules! impl_integer_llr {
             fn min_sum_update(inbox: &mut [Self], normalization: f32, offset: f32) {
                 ($update)(inbox, normalization, offset);
             }
+
+            #[inline]
+            fn extrinsic_sub_update(posterior: &mut [Self], incoming: &[Self]) {
+                ($extrinsic)(posterior, incoming);
+            }
+
+            #[inline]
+            fn all_finite(values: &[Self]) -> bool {
+                ($finite)(values)
+            }
         }
     };
 }
 
 // Six finite bits plus sign; ±127 remain distinguishable known-bit sentinels.
-impl_integer_llr!(i8, 63, 127, crate::kernel::min_sum_i8);
+impl_integer_llr!(
+    i8,
+    63,
+    127,
+    crate::kernel::min_sum_i8,
+    crate::kernel::finite_extrinsic_sub_i8,
+    crate::kernel::all_finite_i8
+);
 // Fourteen finite bits plus sign; ±32767 remain known-bit sentinels.
-impl_integer_llr!(i16, 16_383, 32_767, crate::kernel::scalar::min_sum::<i16>);
+impl_integer_llr!(
+    i16,
+    16_383,
+    32_767,
+    crate::kernel::scalar::min_sum::<i16>,
+    crate::kernel::scalar::extrinsic_sub::<i16>,
+    crate::kernel::scalar::all_finite::<i16>
+);
 
 impl Llr for f32 {
     const MAX: Self = 1.0e6;

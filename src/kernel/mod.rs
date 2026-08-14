@@ -66,3 +66,41 @@ pub fn min_sum_i8(inbox: &mut [i8], normalization: f32, offset: f32) {
         _ => scalar::min_sum_i8(inbox, normalization, offset),
     }
 }
+
+/// Subtract finite incoming `i8` messages from finite posterior messages.
+#[doc(hidden)]
+pub fn finite_extrinsic_sub_i8(posterior: &mut [i8], incoming: &[i8]) {
+    assert_eq!(posterior.len(), incoming.len());
+    debug_assert!(posterior.iter().all(|value| value.unsigned_abs() <= 63));
+    debug_assert!(incoming.iter().all(|value| value.unsigned_abs() <= 63));
+    match backend() {
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        Backend::V3 => x86::extrinsic_sub_avx2(posterior, incoming),
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        Backend::V2 => x86::extrinsic_sub_sse41(posterior, incoming),
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        Backend::V1 => x86::extrinsic_sub_sse2(posterior, incoming),
+        #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+        Backend::Neon => aarch64::extrinsic_sub_neon(posterior, incoming),
+        #[cfg(all(feature = "simd", target_arch = "wasm32"))]
+        Backend::Wasm128 => wasm::extrinsic_sub_simd128(posterior, incoming),
+        _ => scalar::extrinsic_sub(posterior, incoming),
+    }
+}
+
+/// Test whether an `i8` message slice contains no known-bit sentinels.
+#[doc(hidden)]
+#[must_use]
+pub fn all_finite_i8(values: &[i8]) -> bool {
+    match backend() {
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        Backend::V3 => x86::all_finite_avx2(values),
+        #[cfg(all(feature = "simd", any(target_arch = "x86", target_arch = "x86_64")))]
+        Backend::V2 | Backend::V1 => x86::all_finite_sse(values),
+        #[cfg(all(feature = "simd", target_arch = "aarch64"))]
+        Backend::Neon => aarch64::all_finite_neon(values),
+        #[cfg(all(feature = "simd", target_arch = "wasm32"))]
+        Backend::Wasm128 => wasm::all_finite_simd128(values),
+        _ => values.iter().all(|value| value.unsigned_abs() != 127),
+    }
+}
