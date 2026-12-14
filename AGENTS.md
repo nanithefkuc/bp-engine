@@ -1,106 +1,79 @@
-# AGENTS.md
+# AGENTS.md — `bp-engine` Crate
 
-Working rules for `bp-engine`: the operational summary of how the crate is
-built, tested, and extended.
+Binary and q-ary belief propagation decoders over `fgraph` Tanner graphs,
+backed by `softmetric` likelihood representations and metric kernels and `fgf`
+binary extension fields.
 
-## What this crate is
+---
 
-`bp-engine` is the shared belief-propagation decoding engine for Tanner-graph
-codes. It owns the resident message graph (edge-indexed forward and inverse
-adjacency carrying a mutable per-edge message), the message-passing schedules
-(flooding, layered, shuffled), the variable- and check-node update rules
-(sum-product, normalized/offset/self-corrected min-sum), and the SIMD kernels
-over its LLR/message-buffer layout.
+## Build, Test, and Tooling
 
-Copy this scope boundary verbatim; it decides every borderline item:
+Run `just --list` for the crate's standalone workflow surface:
 
-> `bp-engine` is a soft-decision decoder, not a codec and not a graph. It
-> receives a Tanner-graph adjacency and a vector of channel log-likelihood
-> ratios, runs iterative message passing to a schedule, and returns
-> a-posteriori LLRs and hard decisions. Graph topology, neighbour generation,
-> and hard-decision erasure peeling belong to `sgraph`; field arithmetic and
-> packed-buffer kernels belong to `fgf`; dense and hybrid linear algebra belong
-> to `gfm`; wire formats, matrix and degree-distribution design, protograph
-> lifting, puncturing, and codec shells belong to consumers. This crate owns the
-> message-passing schedules and the LLR/message-buffer SIMD kernels, and nothing
-> else.
+- `just doctor` — verify toolchain and optional test/coverage binaries.
+- `just test [ARGS]` / `just test tiers` — run all tests under `--all-features`
+  or iterate runtime SIMD degrade tiers (`v4`, `v3`, `v2`, `v1`, `scalar`).
+- `just validate` — run `lint`, `doc`, `features`, `examples`, and `coverage`
+  (`--fail-under-lines 95`). Individual checks also support `cross`, `package`,
+  and `publish-dry`.
 
-Rust imports use the package's library identifier, `bp_engine`.
+Core invariants enforced on the root crate: `#![no_std]` (`alloc`),
+`#![forbid(unsafe_code)]`, `#![warn(missing_docs)]`, MSRV `1.93`, edition `2024`.
 
-## Hard rules
+---
 
-1. **One object.** The crate owns *soft-decision message passing*. Graph
-   topology stays in `sgraph`: reuse its `VarId`/`CheckId`, `Binary`/
-   `Weighted<F>`, and `NeighborGen` generators; do not re-implement neighbour
-   generation, degree distributions, or a second erasure peeler. The engine's
-   own CSR is a *message* layout (an edge is a mutable LLR), not a general graph
-   object — that is what earns it a place here rather than in `sgraph`.
-2. **Kernel ownership (ground rule 2).** `bp-engine` owns the message-buffer
-   layout, so it owns the kernels over it. Every intrinsic lives under
-   `src/kernel/`, behind runtime feature detection, with a module-local
-   `#![allow(unsafe_code)]`; the crate root is `#![warn(unsafe_code)]` +
-   `#![deny(unsafe_op_in_unsafe_fn)]`. Unsafe `#[target_feature]` calls check
-   every feature they name. Every SIMD update kernel is differentially tested
-   against the scalar reference, tails included.
-3. **No field loops.** Non-binary (q-ary) message passing routes GF(2^m)
-   arithmetic through `fgf::ops`; the crate hand-rolls no field kernel. LLR
-   arithmetic (integer saturating add/min/sign) is the crate's own domain and is
-   not field arithmetic.
-4. **Backend selection is single-source.** `simdispatch` owns detection,
-   ordering, and the downgrade-only `SIMD_BACKEND` override.
-   `kernel::BP_ENGINE_TIERS` lists the tiers this crate implements; resolution
-   is `Selection::new("SIMD_BACKEND").supports(BP_ENGINE_TIERS).resolve()`
-   memoized in a `LazyLock<Backend>`. Do not add a crate-local CPU probe or
-   environment override.
-5. **Non-convergence is not an error.** Only structural faults (LLR-length
-   mismatch, geometry overflow) are `DecodeError`. Running out of iterations
-   with unsatisfied checks is a reported outcome, checked with `checked_mul` at
-   the public boundary and `debug_assert!` in kernels.
-6. **Allocation-free steady state.** Decoders are scratch-owning objects with a
-   reusable-workspace form; message buffers are allocated once and reused across
-   iterations and codewords. Proven by a counting global allocator in
-   `tests/zero_alloc.rs`, not asserted in prose.
-7. **Determinism is a wire property.** Message-update order within a schedule,
-   quantization scale, and any fixed-point rounding are frozen behaviours: a
-   change is a format break guarded by fixtures, not a refactor. No `rand`;
-   tests use a fixed-seed generator.
-8. **Numbers live in `BENCHMARKS.md`.** Crossover thresholds (flooding↔layered,
-   scalar↔SIMD, quantization bit-width) carry the measurement that set them and
-   a pointer to the benchmark record. No throughput numbers in doc comments.
+## Closed Public Module Layout
 
-## Backend selection
+Keep `src/lib.rs` to module declarations, crate docs, and root re-exports:
 
-`simdispatch` is the single source for backend detection, ordering, and the
-stack-wide downgrade-only `SIMD_BACKEND` override. `kernel::BP_ENGINE_TIERS`
-contains the tiers implemented here — the integer-SIMD widths (`V3`/AVX2,
-`V2`/SSSE3, `Neon`, `Wasm128`, `Scalar`); the GFNI/crypto tier buys nothing for
-LLR arithmetic and is not listed separately. Do not add a crate-local CPU probe
-or environment override.
+| Module | Role | Public Surface |
+| --- | --- | --- |
+| `bp_engine` | Root types and errors | `DecodeError`, `Schedule`, `DecodeReport` |
+| `bp_engine::binary` | Binary message passing | `Decoder`, `Workspace`, `CheckNode`, `SingleParity`, `SingleParityAlgorithm`, `OMS_BETA_I8`, `OMS_BETA_I16`, `OMS_BETA_F32`, `decode_batch_into`, `decode_batch_par_into` (`parallel`) |
+| `bp_engine::nonbinary` | Generic `GF(2^m)` message passing (`F: BinaryField`) | `Decoder`, `Workspace`, `Algorithm`, `CheckPlan`, `CheckScratch`, `sum_product_check`, `extended_min_sum_check` |
+| `bp_engine::internals` | Feature-gated (`internals`) test/bench inspection helpers | `naive_sum_product_check`, `naive_max_plus_check`, `check_messages`, `variable_messages` |
 
-## Testing
+Do not duplicate graph construction, scalar LLR quantization, or SIMD kernels in
+`bp-engine`: those belong in `fgraph` and `softmetric`.
 
-A bug fix includes a regression that fails for the observed bug first. Tests
-assert exact values against an independent oracle — never the implementation
-under test. Run focused regressions first, then the full matrix:
+---
 
-```sh
-cargo test --all-features
-cargo test --no-default-features
-SIMD_BACKEND=scalar cargo test --all-features
-cargo fmt --all --check
-cargo clippy --all-targets --all-features -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --all-features --no-deps
-```
+## Error Classification (`DecodeError`)
 
-Performance changes require a recorded `criterion` comparison
-(`--save-baseline before` / `--baseline before`); do not commit a crossover
-threshold on reasoning alone.
+`DecodeError` is `#[non_exhaustive]`, implements `core::error::Error`, and
+chains `Metric(softmetric::MetricError)` via `source()`. Every variant must be
+constructed in library code:
 
-## Dependencies
+| Variant | Cause |
+| --- | --- |
+| `LengthMismatch { got, expected }` | Channel, output, batch, or check slice length differs from graph/batch geometry |
+| `IncompatibleWorkspace { expected_variables, expected_edges, got_variables, got_edges }` | Reusable `Workspace` dimensions or max check degree cannot accommodate the decoder |
+| `AlgorithmMismatch` | Non-binary `Workspace` or `CheckScratch` allocated for another `Algorithm` |
+| `InvalidScheduleSpan` | `Schedule::LayeredWindow { span: 0 }` |
+| `GeometryOverflow { rows, cols }` | Size product or field order overflows `usize`/`u32` |
+| `ReserveFailed { bytes }` | Allocator rejected `try_reserve_exact` workspace reservation |
+| `RetainedCountOutOfRange { retained, order }` | EMS `retained` outside `1..=order` |
+| `ZeroCoefficient { edge }` | Non-binary edge weight is zero |
+| `EmptySupport { variable }` | Contradictory `±INFINITY` binary evidence or zero-support q-ary variable posterior |
+| `NumericalFailure { variable }` | Non-finite (`NaN`/`+∞`) log-likelihood encountered in q-ary variable propagation |
+| `Metric(MetricError)` | Validation error forwarded from `softmetric` |
 
-Three runtime dependencies, all pinned by rev: `simdispatch` (backend
-selection), `sgraph` (Tanner-graph topology), and `fgf` (GF(2^m) arithmetic
-for non-binary message passing). `rayon` is optional and default-off
-(`parallel`). `criterion` is the dev-only benchmark harness. Non-binary graph
-coefficients enter through `sgraph`'s `Weighted<F>` seam. Swap sibling revs in
-the same sitting as the dependents, bottom-up.
+---
+
+## Crate-Local Invariants
+
+- **Index with `EdgeId::get()`, never `variable_edge_range`:** Edge arrays in
+  both binary and non-binary decoders follow check-row CSR order
+  (`check_edge_range(check)`). `variable_edges(variable)` yields `&[EdgeId]`
+  whose raw `get() as usize` indexes `check_message`, `variable_message`, and
+  weighted coefficients directly.
+- **Widened binary evidence and transactional `EmptySupport`:** All 4 binary
+  schedules maintain `softmetric::llr::Evidence<L>` accumulators so
+  intermediate saturation never corrupts extrinsic exclusion. Contradictory
+  `±INFINITY` support on any variable returns `Err(DecodeError::EmptySupport)`
+  without mutating caller `out` slices.
+- **Zero-copy q-ary check updates:** `nonbinary::Decoder` slices directly into
+  check-contiguous ranges of `variable_message`, `check_message`, and flat
+  `Elem<F>` multiplication tables; `CheckPlan` shares the exact same check
+  update core, handles degree 0/1 explicitly, and leaves `QaryViewMut` valid
+  on failure.

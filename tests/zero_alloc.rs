@@ -1,45 +1,60 @@
+use bp_engine::binary::{
+    Decoder, OMS_BETA_F32, OMS_BETA_I8, OMS_BETA_I16, SingleParity, decode_batch_into,
+};
+use bp_engine::nonbinary::{Algorithm, CheckPlan, CheckScratch, Decoder as NonBinaryDecoder};
+use bp_engine::{DecodeReport, Schedule};
+use fgf::binary::Polynomial;
+use fgf::{Elem, FieldElem, FiniteField};
+use fgraph::generate::{ExplicitMatrix, NeighborBuf, NeighborGen};
+use fgraph::topology::{TannerGraph, WeightedTannerGraph};
+use fgraph::weight::Weighted;
+use fgraph::{CheckId, GraphError, VarId};
+use softmetric::llr::Llr;
+use softmetric::qary::QarySlab;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
 
-use bp_engine::{
-    Decoder, GraphBuildScratch, MessageGraph, NonBinaryAlgorithm, NonBinaryDecoder, QaryMessage,
-    Schedule, SingleParity, WeightedMessageGraph,
-};
-use fgf::{Gf8, gf8};
-use sgraph::{
-    CheckId, Constant, ExplicitMatrix, GraphError, NeighborBuf, NeighborGen, Uniform, VarId,
-    Weighted,
-};
+type Gf256 = FiniteField<2, 8, Polynomial<0x11B>>;
 
 struct CountingAllocator;
 
 thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-
-fn alloc_count() -> usize {
-    ALLOCATIONS.with(Cell::get)
-}
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.with(|count| count.set(count.get() + 1));
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) }
-    }
+    static THREAD_ALLOCS: Cell<usize> = const { Cell::new(0) };
 }
 
 #[global_allocator]
-static GLOBAL: CountingAllocator = CountingAllocator;
-#[derive(Debug)]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        THREAD_ALLOCS.with(|c| c.set(c.get() + 1));
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        THREAD_ALLOCS.with(|c| c.set(c.get() + 1));
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        THREAD_ALLOCS.with(|c| c.set(c.get() + 1));
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+fn alloc_count() -> usize {
+    THREAD_ALLOCS.with(Cell::get)
+}
+
 struct WeightedRepetition;
 
 impl NeighborGen for WeightedRepetition {
-    type Weight = Weighted<Gf8>;
+    type Weight = Weighted<Gf256>;
 
     fn neighbors(
         &self,
@@ -47,19 +62,27 @@ impl NeighborGen for WeightedRepetition {
         out: &mut NeighborBuf<Self::Weight>,
     ) -> Result<(), GraphError> {
         out.clear();
-        let one = Weighted::new(gf8::Elem::ONE).unwrap();
         match check.get() {
             0 => {
-                out.push(VarId::new(0), one);
-                out.push(VarId::new(1), one);
+                out.push(
+                    VarId::new(0),
+                    Weighted::new(Elem::<Gf256>::from_index(3).unwrap()).unwrap(),
+                );
+                out.push(
+                    VarId::new(1),
+                    Weighted::new(Elem::<Gf256>::from_index(5).unwrap()).unwrap(),
+                );
             }
             1 => {
-                out.push(VarId::new(1), one);
-                out.push(VarId::new(2), one);
+                out.push(VarId::new(1), Weighted::new(Elem::<Gf256>::ONE).unwrap());
+                out.push(
+                    VarId::new(2),
+                    Weighted::new(Elem::<Gf256>::from_index(3).unwrap()).unwrap(),
+                );
             }
-            value => {
+            other => {
                 return Err(GraphError::CheckOutOfRange {
-                    check: value,
+                    check: other,
                     rows: 2,
                 });
             }
@@ -72,71 +95,98 @@ impl NeighborGen for WeightedRepetition {
     }
 }
 
-fn qary_channel(best: u8, second: u8) -> QaryMessage<Gf8> {
-    let mut values = vec![-10.0f32; 256];
-    values[usize::from(best)] = 0.0;
-    values[usize::from(second)] = -1.0;
-    QaryMessage::from_log_likelihoods(&values).unwrap()
-}
-
-#[test]
-fn graph_build_allocates_only_final_arrays_after_warm_up() {
-    let generator = Uniform::new(64, Constant::new(6).unwrap(), 0x4250_4752_4150_4802).unwrap();
-    let mut scratch = GraphBuildScratch::new(6);
-
-    // Warm generator-owned and row scratch without retaining a graph.
-    drop(MessageGraph::from_generator_with_scratch(&generator, 64, 96, &mut scratch).unwrap());
-
-    let start = alloc_count();
-    let graph =
-        MessageGraph::from_generator_with_scratch(&generator, 64, 96, &mut scratch).unwrap();
-    black_box(&graph);
-    let allocations = alloc_count() - start;
-
-    assert_eq!(allocations, 4, "the two CSRs require exactly four arrays");
-}
-
-#[test]
-fn every_schedule_allocates_nothing_after_construction() {
+fn binary_test_for_type<L: Llr>(channel: &[L], beta: f32) {
     let matrix = ExplicitMatrix::new(vec![0, 3, 6, 9], vec![0, 1, 2, 2, 3, 4, 0, 4, 5], 6).unwrap();
-    let graph = MessageGraph::from_explicit(&matrix).unwrap();
-    let channel = [1.5, -0.2, 0.7, 2.1, -0.8, 1.2];
-    for schedule in [
-        Schedule::Flooding,
-        Schedule::Layered,
-        Schedule::Shuffled,
-        Schedule::LayeredWindow { span: 2 },
+    let graph = TannerGraph::from_explicit(&matrix).unwrap();
+    for check in [
+        SingleParity::offset_min_sum(beta),
+        SingleParity::sum_product(),
     ] {
-        let mut decoder = Decoder::new(
-            graph.clone(),
-            SingleParity::offset_min_sum(0.25),
-            schedule,
-            12,
-        )
-        .unwrap();
-        decoder.decode(&channel).unwrap();
+        for schedule in [
+            Schedule::Flooding,
+            Schedule::Layered,
+            Schedule::Shuffled,
+            Schedule::LayeredWindow { span: 2 },
+        ] {
+            let mut decoder = Decoder::new(&graph, check, schedule, 10).unwrap();
+            decoder.set_early_termination(false);
+            let mut ws = decoder.workspace::<L>().unwrap();
+            let mut out = [0u8; 6];
+            decoder.decode_into(channel, &mut ws, &mut out).unwrap();
 
-        let start = alloc_count();
-        black_box(decoder.decode(black_box(&channel)).unwrap());
-        assert_eq!(
-            alloc_count() - start,
-            0,
-            "steady-state {schedule:?} decode allocated",
-        );
+            let start = alloc_count();
+            black_box(
+                decoder
+                    .decode_into(black_box(channel), &mut ws, &mut out)
+                    .unwrap(),
+            );
+            assert_eq!(
+                alloc_count() - start,
+                0,
+                "binary {check:?} {schedule:?} allocated"
+            );
+        }
     }
 }
 
 #[test]
-fn nonbinary_schedules_allocate_nothing_after_construction() {
-    let graph = WeightedMessageGraph::from_generator(&WeightedRepetition, 3, 2).unwrap();
-    let channels = [
-        qary_channel(0x53, 1),
-        qary_channel(0x27, 0x53),
-        qary_channel(0x53, 2),
+fn binary_schedules_and_batch_allocate_nothing_on_calling_thread() {
+    binary_test_for_type::<f32>(&[1.5, -0.2, 0.7, 2.1, -0.8, 1.2], OMS_BETA_F32);
+    binary_test_for_type::<i16>(&[300, -50, 180, 400, -210, 290], OMS_BETA_I16);
+    binary_test_for_type::<i8>(&[12, -3, 7, 16, -6, 10], OMS_BETA_I8);
+
+    // Serial flat batch decoding also performs zero steady-state allocations.
+    let matrix = ExplicitMatrix::new(vec![0, 3, 6, 9], vec![0, 1, 2, 2, 3, 4, 0, 4, 5], 6).unwrap();
+    let graph = TannerGraph::from_explicit(&matrix).unwrap();
+    let dec = Decoder::new(
+        &graph,
+        SingleParity::offset_min_sum(OMS_BETA_I8),
+        Schedule::Layered,
+        8,
+    )
+    .unwrap();
+    let channels = [12i8, -3, 7, 16, -6, 10, 9, 4, -8, 11, -3, 5];
+    let mut workspaces = [
+        dec.workspace::<i8>().unwrap(),
+        dec.workspace::<i8>().unwrap(),
     ];
+    let mut out = [0u8; 12];
+    let mut reports = [DecodeReport {
+        iterations: 0,
+        satisfied_checks: 0,
+        converged: false,
+    }; 2];
+    decode_batch_into(&dec, &channels, &mut workspaces, &mut out, &mut reports).unwrap();
+
+    let start = alloc_count();
+    decode_batch_into(
+        &dec,
+        black_box(&channels),
+        &mut workspaces,
+        &mut out,
+        &mut reports,
+    )
+    .unwrap();
+    assert_eq!(alloc_count() - start, 0, "serial batch decode allocated");
+}
+
+#[test]
+fn nonbinary_schedules_and_check_plan_allocate_nothing_after_construction() {
+    let graph = WeightedTannerGraph::<Gf256>::from_generator(&WeightedRepetition, 3, 2).unwrap();
+    let mut ch = QarySlab::<Gf256>::uniform(3).unwrap();
+    {
+        let mut vm = ch.as_view_mut();
+        let mut logs = vec![-3.0f32; 256];
+        logs[0] = 0.0;
+        for row in 0..3 {
+            vm.set_row_log_likelihoods(row, &logs).unwrap();
+        }
+    }
+    let mut out = [Elem::<Gf256>::ZERO; 3];
+
     for algorithm in [
-        NonBinaryAlgorithm::SumProduct,
-        NonBinaryAlgorithm::ExtendedMinSum { retained: 32 },
+        Algorithm::SumProduct,
+        Algorithm::ExtendedMinSum { retained: 16 },
     ] {
         for schedule in [
             Schedule::Flooding,
@@ -144,16 +194,42 @@ fn nonbinary_schedules_allocate_nothing_after_construction() {
             Schedule::Shuffled,
             Schedule::LayeredWindow { span: 1 },
         ] {
-            let mut decoder = NonBinaryDecoder::new(graph.clone(), algorithm, schedule, 6).unwrap();
-            decoder.decode(&channels).unwrap();
+            let mut decoder = NonBinaryDecoder::new(&graph, algorithm, schedule, 6).unwrap();
+            decoder.set_early_termination(false);
+            let mut ws = decoder.workspace().unwrap();
+            decoder
+                .decode_into(ch.as_view(), &mut ws, &mut out)
+                .unwrap();
 
             let start = alloc_count();
-            black_box(decoder.decode(black_box(&channels)).unwrap());
+            black_box(
+                decoder
+                    .decode_into(black_box(ch.as_view()), &mut ws, &mut out)
+                    .unwrap(),
+            );
             assert_eq!(
                 alloc_count() - start,
                 0,
-                "steady-state {algorithm:?} {schedule:?} decode allocated",
+                "nonbinary {algorithm:?} {schedule:?} allocated"
             );
         }
+
+        // Prepared CheckPlan::update_into also allocates zero heap bytes.
+        let coeffs = [Elem::<Gf256>::ONE, Elem::<Gf256>::from_index(7).unwrap()];
+        let plan = CheckPlan::new(&coeffs, algorithm).unwrap();
+        let mut scratch = CheckScratch::for_algorithm::<Gf256>(algorithm, 2).unwrap();
+        let in_slab = QarySlab::<Gf256>::uniform(2).unwrap();
+        let mut out_slab = QarySlab::<Gf256>::uniform(2).unwrap();
+        plan.update_into(in_slab.as_view(), out_slab.as_view_mut(), &mut scratch)
+            .unwrap();
+
+        let start = alloc_count();
+        plan.update_into(in_slab.as_view(), out_slab.as_view_mut(), &mut scratch)
+            .unwrap();
+        assert_eq!(
+            alloc_count() - start,
+            0,
+            "CheckPlan {algorithm:?} allocated"
+        );
     }
 }

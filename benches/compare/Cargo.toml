@@ -1,0 +1,39 @@
+[package]
+name = "bp-engine-compare"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+license = "MIT"
+description = "Permissive competitor comparison harness and public-API baseline suite for bp-engine"
+
+[workspace]
+
+[dependencies]
+bp-engine = { path = "../..", features = ["std", "simd", "simd512", "parallel"] }
+fgf = "=4.5.0"
+fgraph = "=0.1.0"
+softmetric = "=0.1.0"
+
+# Strictly permissive (MIT / Apache-2.0) competitors only.
+syndrome = "=0.6.1"
+ldpc-toolbox = "=0.12.0"
+rayon = "1"
+
+[dev-dependencies]
+criterion = { version = "=0.8.2", default-features = false, features = ["cargo_bench_support"] }
+
+[build-dependencies]
+cc = "1"
+
+[[bench]]
+name = "compare"
+harness = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+lto = "thin"
+codegen-units = 1

@@ -1,93 +1,62 @@
-//! Resident q-ary decoder and schedule execution.
+//! Immutable prepared non-binary belief-propagation decoder over `WeightedTannerGraph`.
 
-use super::ems::{ems_update, validate_retained};
-use super::graph::WeightedMessageGraph;
-use super::outcome::NonBinaryOutcome;
-use super::vector::{QaryMessage, argmax, element_from_index, field_order};
-use super::wht::{CheckWorkspace, build_permutations, normalize_unchecked, wht_update};
-use crate::{DecodeError, Schedule};
+use super::check::{CheckShape, build_permutations, update_check_with_sink, validate_algorithm};
+use super::workspace::{Algorithm, ScratchKind, Workspace, checked_geometry, field_order};
+use crate::error::map_metric_err;
+use crate::{DecodeError, DecodeReport, Schedule};
 use alloc::boxed::Box;
-use alloc::vec;
-use fgf::FieldKernels;
-use fgf::field::Elem;
+use fgf::binary::BinaryField;
+use fgf::{Elem, FieldElem};
+use fgraph::EdgeId;
+use fgraph::topology::WeightedTannerGraph;
+use softmetric::ops;
+use softmetric::qary::QaryView;
 
-/// Non-binary parity-check update rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum NonBinaryAlgorithm {
-    /// Exact q-ary sum-product using WHT-domain XOR convolution.
-    SumProduct,
-    /// Declercq-Fossorier Extended Min-Sum with top-`retained` truncation.
-    ///
-    /// `retained == q` is untruncated max-log/min-sum, not sum-product.
-    ExtendedMinSum {
-        /// Maximum active symbols after each elementary convolution.
-        retained: usize,
-    },
-}
-
-/// Scratch-owning non-binary belief-propagation decoder.
+/// Immutable prepared non-binary decoder borrowing a `WeightedTannerGraph<F>`.
 ///
-/// This has the binary [`crate::Decoder`]'s API shape and schedule semantics,
-/// but owns separate length-`q` message loops as required by the domain split.
+/// Mutable iteration state lives in [`Workspace<F>`], allowing one `Decoder` to
+/// serve concurrent decodes across independent workspaces.
 #[derive(Debug)]
-pub struct NonBinaryDecoder<F: FieldKernels> {
-    graph: WeightedMessageGraph<F>,
-    algorithm: NonBinaryAlgorithm,
+pub struct Decoder<'g, F: BinaryField> {
+    graph: &'g WeightedTannerGraph<F>,
+    algorithm: Algorithm,
     schedule: Schedule,
     max_iterations: u32,
     early_termination: bool,
     order: usize,
     permutations: Box<[u32]>,
-    check_message: Box<[f32]>,
-    variable_message: Box<[f32]>,
-    aposteriori: Box<[f32]>,
-    hard: Box<[F::Elem]>,
-    row_incoming: Box<[f32]>,
-    row_outgoing: Box<[f32]>,
-    row_permutations: Box<[u32]>,
-    workspace: CheckWorkspace,
 }
 
-impl<F: FieldKernels> NonBinaryDecoder<F> {
-    /// Construct a decoder and all steady-state message workspace.
+impl<'g, F: BinaryField> Decoder<'g, F> {
+    /// Construct a prepared q-ary decoder over weighted `graph`.
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError::RetainedCountOutOfRange`] for an invalid EMS
-    /// truncation count, or [`DecodeError::GeometryOverflow`] when length-`q`
-    /// resident storage cannot be represented on this platform.
+    /// Returns [`DecodeError::InvalidScheduleSpan`], [`DecodeError::RetainedCountOutOfRange`],
+    /// [`DecodeError::ZeroCoefficient`], [`DecodeError::Metric`] (`OrderTooLarge`),
+    /// [`DecodeError::GeometryOverflow`], or [`DecodeError::ReserveFailed`].
     pub fn new(
-        graph: WeightedMessageGraph<F>,
-        algorithm: NonBinaryAlgorithm,
+        graph: &'g WeightedTannerGraph<F>,
+        algorithm: Algorithm,
         schedule: Schedule,
         max_iterations: u32,
     ) -> Result<Self, DecodeError> {
+        validate_schedule(schedule)?;
         let order = field_order::<F>()?;
-        if let NonBinaryAlgorithm::ExtendedMinSum { retained } = algorithm {
-            validate_retained(retained, order)?;
-        }
-        let edges =
-            usize::try_from(graph.edge_count()).map_err(|_| DecodeError::GeometryOverflow {
-                rows: usize::MAX,
-                cols: order,
-            })?;
-        let variables =
-            usize::try_from(graph.variable_count()).map_err(|_| DecodeError::GeometryOverflow {
-                rows: usize::MAX,
-                cols: order,
-            })?;
-        let max_degree = usize::try_from(graph.max_check_degree()).map_err(|_| {
-            DecodeError::GeometryOverflow {
-                rows: usize::MAX,
-                cols: order,
-            }
-        })?;
-        let edge_geometry = checked_geometry(edges, order)?;
-        let variable_geometry = checked_geometry(variables, order)?;
-        let row_geometry = checked_geometry(max_degree, order)?;
-        let permutations = build_permutations::<F>(graph.coefficients(), order)?;
-        debug_assert_eq!(permutations.len(), edge_geometry);
+        validate_algorithm(algorithm, order)?;
+        let edges = graph.edge_count() as usize;
+        let _ = checked_geometry(edges, order)?;
+        let _ = checked_geometry(graph.variable_count() as usize, order)?;
+        let _ = checked_geometry(graph.max_check_degree() as usize, order)?;
+
+        let permutations = build_permutations::<F>(
+            (0..edges).map(|idx| {
+                let eid = EdgeId::new(u32::try_from(idx).expect("validated edge count"));
+                graph.edge_coefficient(eid).unwrap_or(Elem::<F>::ZERO)
+            }),
+            edges,
+            order,
+        )?;
 
         Ok(Self {
             graph,
@@ -96,97 +65,63 @@ impl<F: FieldKernels> NonBinaryDecoder<F> {
             max_iterations,
             early_termination: true,
             order,
-            permutations: permutations.into_boxed_slice(),
-            check_message: vec![0.0; edge_geometry].into_boxed_slice(),
-            variable_message: vec![0.0; edge_geometry].into_boxed_slice(),
-            aposteriori: vec![0.0; variable_geometry].into_boxed_slice(),
-            hard: vec![F::Elem::ZERO; variables].into_boxed_slice(),
-            row_incoming: vec![0.0; row_geometry].into_boxed_slice(),
-            row_outgoing: vec![0.0; row_geometry].into_boxed_slice(),
-            row_permutations: vec![0; row_geometry].into_boxed_slice(),
-            workspace: CheckWorkspace::new(order, max_degree)?,
+            permutations,
         })
     }
 
-    /// Decode one vector of q-ary channel messages without allocating.
+    /// Allocate a compatible [`Workspace<F>`] for this decoder.
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError::MessageCountMismatch`] before changing decoder
-    /// state when the number of channel messages differs from the graph's
-    /// variable count.
-    pub fn decode(
-        &mut self,
-        channel: &[QaryMessage<F>],
-    ) -> Result<NonBinaryOutcome<'_, F>, DecodeError> {
-        let expected = self.hard.len();
-        if channel.len() != expected {
-            return Err(DecodeError::MessageCountMismatch {
-                got: channel.len(),
-                expected,
+    /// Returns [`DecodeError::ReserveFailed`] or [`DecodeError::GeometryOverflow`].
+    pub fn workspace(&self) -> Result<Workspace<F>, DecodeError> {
+        Workspace::<F>::new(
+            self.graph.variable_count() as usize,
+            self.graph.edge_count() as usize,
+            self.graph.max_check_degree() as usize,
+            self.algorithm,
+        )
+    }
+
+    /// Validate that `workspace` matches this decoder's topology and algorithm.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::IncompatibleWorkspace`] or [`DecodeError::AlgorithmMismatch`].
+    pub fn validate_workspace(&self, workspace: &Workspace<F>) -> Result<(), DecodeError> {
+        let vars = self.graph.variable_count() as usize;
+        let edges = self.graph.edge_count() as usize;
+        let max_deg = self.graph.max_check_degree() as usize;
+        if workspace.order != self.order
+            || workspace.variables != vars
+            || workspace.edges != edges
+            || workspace.max_check_degree < max_deg
+        {
+            return Err(DecodeError::IncompatibleWorkspace {
+                expected_variables: vars,
+                expected_edges: edges,
+                got_variables: workspace.variables,
+                got_edges: workspace.edges,
             });
         }
-        self.initialize(channel);
-        let check_count = self.graph.check_count();
-        let mut satisfied = if self.early_termination {
-            self.count_satisfied()
-        } else {
-            0
-        };
-        let mut iterations = 0u32;
-        if !self.early_termination || satisfied != check_count {
-            for iteration in 1..=self.max_iterations {
-                match self.schedule {
-                    Schedule::Flooding => self.flooding_iteration(channel),
-                    Schedule::Layered => self.layered_iteration(channel, check_count.max(1)),
-                    Schedule::Shuffled => self.shuffled_iteration(channel),
-                    Schedule::LayeredWindow { span } => {
-                        self.layered_iteration(channel, span.max(1));
-                    }
-                }
-                iterations = iteration;
-                if self.early_termination {
-                    satisfied = self.count_satisfied();
-                    if satisfied == check_count {
-                        break;
-                    }
-                }
-            }
+        match (self.algorithm, &workspace.scratch.kind) {
+            (Algorithm::SumProduct, ScratchKind::Wht { .. })
+            | (Algorithm::ExtendedMinSum { .. }, ScratchKind::Ems { .. }) => Ok(()),
+            _ => Err(DecodeError::AlgorithmMismatch),
         }
-        if !self.early_termination {
-            satisfied = self.count_satisfied();
-        }
-        Ok(NonBinaryOutcome::new(
-            &self.aposteriori,
-            &self.hard,
-            iterations,
-            satisfied,
-            satisfied == check_count,
-            self.order,
-        ))
     }
 
-    /// Clear resident messages and decisions while retaining every allocation.
-    pub fn reset(&mut self) {
-        self.check_message.fill(0.0);
-        self.variable_message.fill(0.0);
-        self.aposteriori.fill(0.0);
-        self.hard.fill(F::Elem::ZERO);
-        self.row_incoming.fill(0.0);
-        self.row_outgoing.fill(0.0);
-    }
-
-    /// Borrow the resident weighted graph.
+    /// Borrow the weighted factor graph.
     #[inline]
     #[must_use]
-    pub const fn graph(&self) -> &WeightedMessageGraph<F> {
-        &self.graph
+    pub const fn graph(&self) -> &'g WeightedTannerGraph<F> {
+        self.graph
     }
 
-    /// Selected check-node algorithm.
+    /// Configured check-node algorithm.
     #[inline]
     #[must_use]
-    pub const fn algorithm(&self) -> NonBinaryAlgorithm {
+    pub const fn algorithm(&self) -> Algorithm {
         self.algorithm
     }
 
@@ -197,10 +132,15 @@ impl<F: FieldKernels> NonBinaryDecoder<F> {
         self.schedule
     }
 
-    /// Change the schedule without reallocating.
-    #[inline]
-    pub fn set_schedule(&mut self, schedule: Schedule) {
+    /// Replace the update schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::InvalidScheduleSpan`] if `span == 0`.
+    pub fn set_schedule(&mut self, schedule: Schedule) -> Result<(), DecodeError> {
+        validate_schedule(schedule)?;
         self.schedule = schedule;
+        Ok(())
     }
 
     /// Maximum message-passing iterations.
@@ -210,10 +150,17 @@ impl<F: FieldKernels> NonBinaryDecoder<F> {
         self.max_iterations
     }
 
-    /// Change the iteration budget without reallocating.
+    /// Set maximum message-passing iterations.
     #[inline]
     pub fn set_max_iterations(&mut self, max_iterations: u32) {
         self.max_iterations = max_iterations;
+    }
+
+    /// Whether early syndrome termination is enabled.
+    #[inline]
+    #[must_use]
+    pub const fn early_termination(&self) -> bool {
+        self.early_termination
     }
 
     /// Enable or disable parity-check early termination.
@@ -222,236 +169,330 @@ impl<F: FieldKernels> NonBinaryDecoder<F> {
         self.early_termination = enabled;
     }
 
-    /// Most recent variable-major a-posteriori log-likelihood vectors.
-    #[inline]
-    #[must_use]
-    pub fn aposteriori(&self) -> &[f32] {
-        &self.aposteriori
-    }
-
-    /// Most recent hard field-symbol decisions.
-    #[inline]
-    #[must_use]
-    pub fn hard_decisions(&self) -> &[F::Elem] {
-        &self.hard
-    }
-
-    fn initialize(&mut self, channel: &[QaryMessage<F>]) {
-        self.check_message.fill(0.0);
-        for (variable, message) in channel.iter().enumerate() {
-            let range = variable * self.order..(variable + 1) * self.order;
-            self.aposteriori[range].copy_from_slice(message.log_likelihoods());
-            self.hard[variable] = message.hard_decision();
+    /// Decode `channel` q-ary likelihoods into `workspace` and write hard field symbols into `out`.
+    ///
+    /// Pre-decode validation failures leave `workspace` and `out` untouched. Mid-decode
+    /// [`DecodeError::EmptySupport`] or [`DecodeError::NumericalFailure`] invalidates
+    /// `workspace.aposteriori()` (`None`) and leaves `out` untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::LengthMismatch`], [`DecodeError::IncompatibleWorkspace`],
+    /// [`DecodeError::AlgorithmMismatch`], [`DecodeError::EmptySupport`], or
+    /// [`DecodeError::NumericalFailure`].
+    pub fn decode_into(
+        &self,
+        channel: QaryView<'_, F>,
+        workspace: &mut Workspace<F>,
+        out: &mut [Elem<F>],
+    ) -> Result<DecodeReport, DecodeError> {
+        self.validate_workspace(workspace)?;
+        let vars = self.graph.variable_count() as usize;
+        if channel.rows() != vars {
+            return Err(DecodeError::LengthMismatch {
+                got: channel.rows(),
+                expected: vars,
+            });
         }
-        for edge in 0..usize::try_from(self.graph.edge_count()).expect("u32 fits usize") {
-            let variable = usize::try_from(
-                self.graph
-                    .edge_variable(u32::try_from(edge).expect("edge fits u32"))
-                    .expect("validated edge"),
-            )
-            .expect("u32 fits usize");
-            self.variable_message[edge * self.order..(edge + 1) * self.order]
-                .copy_from_slice(channel[variable].log_likelihoods());
+        if out.len() != vars {
+            return Err(DecodeError::LengthMismatch {
+                got: out.len(),
+                expected: vars,
+            });
         }
-    }
 
-    fn flooding_iteration(&mut self, channel: &[QaryMessage<F>]) {
-        for check in 0..self.graph.check_count() {
-            self.update_check(check);
-        }
-        for variable in 0..self.graph.variable_count() {
-            self.refresh_variable(channel, variable);
-        }
-    }
-
-    fn layered_iteration(&mut self, channel: &[QaryMessage<F>], span: u32) {
-        let mut start = 0u32;
-        while start < self.graph.check_count() {
-            let end = start.saturating_add(span).min(self.graph.check_count());
-            for check in start..end {
-                let range = self.graph.check_range(check).expect("validated check");
-                for edge_index in range.clone() {
-                    self.refresh_edge(channel, edge_index);
+        workspace.valid_output = false;
+        self.initialize(channel, workspace);
+        let check_count = self.graph.check_count();
+        let mut satisfied = if self.early_termination {
+            self.count_satisfied(workspace)
+        } else {
+            0
+        };
+        let mut iterations = 0u32;
+        if !self.early_termination || satisfied != check_count {
+            let ch_slice = channel.as_slice();
+            for iteration in 1..=self.max_iterations {
+                match self.schedule {
+                    Schedule::Flooding => self.flooding_iteration(ch_slice, workspace)?,
+                    Schedule::Layered => {
+                        self.layered_iteration(ch_slice, workspace, check_count.max(1))?;
+                    }
+                    Schedule::Shuffled => self.shuffled_iteration(ch_slice, workspace)?,
+                    Schedule::LayeredWindow { span } => {
+                        let span_u32 = u32::try_from(span).unwrap_or(u32::MAX);
+                        self.layered_iteration(ch_slice, workspace, span_u32.max(1))?;
+                    }
                 }
-                self.update_check(check);
-                for edge_index in range {
-                    let variable = self
-                        .graph
-                        .edge_variable(u32::try_from(edge_index).expect("edge fits u32"))
+                iterations = iteration;
+                if self.early_termination {
+                    satisfied = self.count_satisfied(workspace);
+                    if satisfied == check_count {
+                        break;
+                    }
+                }
+            }
+        }
+        if !self.early_termination {
+            satisfied = self.count_satisfied(workspace);
+        }
+
+        workspace.valid_output = true;
+        out.copy_from_slice(&workspace.hard);
+        Ok(DecodeReport {
+            iterations,
+            satisfied_checks: satisfied,
+            converged: satisfied == check_count,
+        })
+    }
+
+    fn initialize(&self, channel: QaryView<'_, F>, workspace: &mut Workspace<F>) {
+        workspace.check_message.fill(0.0);
+        let ch_slice = channel.as_slice();
+        workspace.aposteriori.copy_from_slice(ch_slice);
+        channel.hard_into(&mut workspace.hard);
+        let topo = self.graph.topology();
+        let edges = topo.edge_count() as usize;
+        for edge_idx in 0..edges {
+            let var = topo
+                .edge_variable(EdgeId::new(edge_idx as u32))
+                .expect("validated edge") as usize;
+            workspace.variable_message[edge_idx * self.order..(edge_idx + 1) * self.order]
+                .copy_from_slice(&ch_slice[var * self.order..(var + 1) * self.order]);
+        }
+    }
+
+    fn flooding_iteration(
+        &self,
+        channel: &[f32],
+        workspace: &mut Workspace<F>,
+    ) -> Result<(), DecodeError> {
+        for check in 0..self.graph.check_count() {
+            self.update_check(check, workspace)?;
+        }
+        for var in 0..self.graph.variable_count() {
+            self.refresh_variable(channel, var, workspace)?;
+        }
+        Ok(())
+    }
+
+    fn layered_iteration(
+        &self,
+        channel: &[f32],
+        workspace: &mut Workspace<F>,
+        span: u32,
+    ) -> Result<(), DecodeError> {
+        let topo = self.graph.topology();
+        let check_count = topo.check_count();
+        let mut start = 0u32;
+        while start < check_count {
+            let end = start.saturating_add(span).min(check_count);
+            for check in start..end {
+                let range = topo.check_edge_range(check).expect("validated check");
+                for edge_idx in range.clone() {
+                    self.refresh_edge(channel, EdgeId::new(edge_idx as u32), workspace)?;
+                }
+                self.update_check(check, workspace)?;
+                for edge_idx in range {
+                    let var = topo
+                        .edge_variable(EdgeId::new(edge_idx as u32))
                         .expect("validated edge");
-                    self.refresh_posterior(channel, variable);
+                    self.refresh_posterior(channel, var, workspace)?;
                 }
             }
             start = end;
         }
+        Ok(())
     }
 
-    fn shuffled_iteration(&mut self, channel: &[QaryMessage<F>]) {
-        for variable in 0..self.graph.variable_count() {
-            self.refresh_variable(channel, variable);
-            let degree = self
-                .graph
-                .variable_edges(variable)
-                .expect("validated variable")
-                .len();
-            for position in 0..degree {
-                let edge = self
-                    .graph
-                    .variable_edges(variable)
-                    .expect("validated variable")[position];
-                let check = self.graph.edge_check(edge).expect("validated edge");
-                let check_range = self.graph.check_range(check).expect("validated check");
-                self.update_check(check);
-                for affected_edge in check_range {
-                    let affected = self
-                        .graph
-                        .edge_variable(u32::try_from(affected_edge).expect("edge fits u32"))
+    fn shuffled_iteration(
+        &self,
+        channel: &[f32],
+        workspace: &mut Workspace<F>,
+    ) -> Result<(), DecodeError> {
+        let topo = self.graph.topology();
+        for var in 0..topo.variable_count() {
+            self.refresh_variable(channel, var, workspace)?;
+            let var_edges = topo.variable_edges(var).expect("validated variable");
+            for &edge in var_edges {
+                let check = topo.edge_check(edge).expect("validated edge");
+                self.update_check(check, workspace)?;
+                let check_range = topo.check_edge_range(check).expect("validated check");
+                for affected_edge_idx in check_range {
+                    let affected = topo
+                        .edge_variable(EdgeId::new(affected_edge_idx as u32))
                         .expect("validated edge");
-                    self.refresh_posterior(channel, affected);
+                    self.refresh_posterior(channel, affected, workspace)?;
                 }
             }
         }
+        Ok(())
     }
 
-    fn update_check(&mut self, check: u32) {
-        let range = self.graph.check_range(check).expect("validated check");
+    fn update_check(&self, check: u32, workspace: &mut Workspace<F>) -> Result<(), DecodeError> {
+        let topo = self.graph.topology();
+        let range = topo.check_edge_range(check).expect("validated check");
         let degree = range.len();
-        let row_len = degree * self.order;
-        for (position, edge) in range.enumerate() {
-            let source = edge * self.order..(edge + 1) * self.order;
-            let destination = position * self.order..(position + 1) * self.order;
-            self.row_incoming[destination.clone()]
-                .copy_from_slice(&self.variable_message[source.clone()]);
-            self.row_permutations[destination].copy_from_slice(&self.permutations[source]);
-        }
-        match self.algorithm {
-            NonBinaryAlgorithm::SumProduct => wht_update(
-                &self.row_incoming[..row_len],
-                &self.row_permutations[..row_len],
+        let slice_range = range.start * self.order..range.end * self.order;
+        let incoming = &workspace.variable_message[slice_range.clone()];
+        let perms = &self.permutations[slice_range.clone()];
+        let outgoing = &mut workspace.check_message[slice_range];
+        let order = self.order;
+        let edge_start = range.start;
+
+        update_check_with_sink(
+            incoming,
+            perms,
+            CheckShape {
                 degree,
-                self.order,
-                &mut self.row_outgoing[..row_len],
-                &mut self.workspace,
-            ),
-            NonBinaryAlgorithm::ExtendedMinSum { retained } => ems_update(
-                &self.row_incoming[..row_len],
-                &self.row_permutations[..row_len],
-                degree,
-                self.order,
-                retained,
-                &mut self.row_outgoing[..row_len],
-                &mut self.workspace,
-            ),
-        }
-        let range = self.graph.check_range(check).expect("validated check");
-        for (position, edge) in range.enumerate() {
-            self.check_message[edge * self.order..(edge + 1) * self.order].copy_from_slice(
-                &self.row_outgoing[position * self.order..(position + 1) * self.order],
-            );
-        }
+                order,
+                algorithm: self.algorithm,
+                zero_index: usize::try_from(Elem::<F>::ZERO.to_index())
+                    .expect("ZERO index fits usize"),
+            },
+            &mut workspace.scratch,
+            |target, row| {
+                outgoing[target * order..(target + 1) * order].copy_from_slice(row);
+                Ok(())
+            },
+        )
+        .map_err(|err| match err {
+            DecodeError::EmptySupport { variable } => DecodeError::EmptySupport {
+                variable: topo
+                    .edge_variable(EdgeId::new((edge_start + variable) as u32))
+                    .map(|v| v as usize)
+                    .unwrap_or(variable),
+            },
+            DecodeError::NumericalFailure { variable } => DecodeError::NumericalFailure {
+                variable: topo
+                    .edge_variable(EdgeId::new((edge_start + variable) as u32))
+                    .map(|v| v as usize)
+                    .unwrap_or(variable),
+            },
+            other => other,
+        })
     }
 
-    fn refresh_variable(&mut self, channel: &[QaryMessage<F>], variable: u32) {
-        self.refresh_posterior(channel, variable);
-        let degree = self
+    fn refresh_variable(
+        &self,
+        channel: &[f32],
+        variable: u32,
+        workspace: &mut Workspace<F>,
+    ) -> Result<(), DecodeError> {
+        self.refresh_posterior(channel, variable, workspace)?;
+        for &edge in self
             .graph
+            .topology()
             .variable_edges(variable)
             .expect("validated variable")
-            .len();
-        for position in 0..degree {
-            let edge = usize::try_from(
-                self.graph
-                    .variable_edges(variable)
-                    .expect("validated variable")[position],
-            )
-            .expect("u32 fits usize");
-            self.refresh_edge(channel, edge);
+        {
+            self.refresh_edge(channel, edge, workspace)?;
         }
+        Ok(())
     }
 
-    fn refresh_edge(&mut self, channel: &[QaryMessage<F>], edge: usize) {
-        let variable = self
-            .graph
-            .edge_variable(u32::try_from(edge).expect("edge fits u32"))
-            .expect("validated edge");
-        let variable_index = usize::try_from(variable).expect("u32 fits usize");
-        let edges = self
-            .graph
-            .variable_edges(variable)
-            .expect("validated variable");
-        aggregate(
-            channel[variable_index].log_likelihoods(),
+    fn refresh_edge(
+        &self,
+        channel: &[f32],
+        edge: EdgeId,
+        workspace: &mut Workspace<F>,
+    ) -> Result<(), DecodeError> {
+        let topo = self.graph.topology();
+        let var = topo.edge_variable(edge).expect("validated edge");
+        let var_idx = var as usize;
+        let edges = topo.variable_edges(var).expect("validated variable");
+        let eidx = edge.get() as usize;
+        aggregate_row(
+            &channel[var_idx * self.order..(var_idx + 1) * self.order],
             edges,
-            &self.check_message,
+            &workspace.check_message,
             self.order,
-            Some(u32::try_from(edge).expect("edge fits u32")),
-            &mut self.variable_message[edge * self.order..(edge + 1) * self.order],
-        );
+            Some(edge),
+            var_idx,
+            &mut workspace.variable_message[eidx * self.order..(eidx + 1) * self.order],
+        )
     }
 
-    fn refresh_posterior(&mut self, channel: &[QaryMessage<F>], variable: u32) {
-        let variable_index = usize::try_from(variable).expect("u32 fits usize");
-        let range = variable_index * self.order..(variable_index + 1) * self.order;
-        aggregate(
-            channel[variable_index].log_likelihoods(),
+    fn refresh_posterior(
+        &self,
+        channel: &[f32],
+        variable: u32,
+        workspace: &mut Workspace<F>,
+    ) -> Result<(), DecodeError> {
+        let var_idx = variable as usize;
+        let range = var_idx * self.order..(var_idx + 1) * self.order;
+        aggregate_row(
+            &channel[range.clone()],
             self.graph
+                .topology()
                 .variable_edges(variable)
                 .expect("validated variable"),
-            &self.check_message,
+            &workspace.check_message,
             self.order,
             None,
-            &mut self.aposteriori[range.clone()],
-        );
-        let decision = argmax(&self.aposteriori[range]);
-        self.hard[variable_index] = element_from_index::<F>(decision);
+            var_idx,
+            &mut workspace.aposteriori[range.clone()],
+        )?;
+        let decision_idx = argmax_normalized(&workspace.aposteriori[range]);
+        workspace.hard[var_idx] =
+            Elem::<F>::from_index(decision_idx as u128).expect("decision index fits field order");
+        Ok(())
     }
 
-    fn count_satisfied(&self) -> u32 {
+    fn count_satisfied(&self, workspace: &Workspace<F>) -> u32 {
         let mut satisfied = 0u32;
         for check in 0..self.graph.check_count() {
-            let mut syndrome = F::Elem::ZERO;
-            for edge in self.graph.check_range(check).expect("validated check") {
-                let variable = usize::try_from(
-                    self.graph
-                        .edge_variable(u32::try_from(edge).expect("edge fits u32"))
-                        .expect("validated edge"),
-                )
-                .expect("u32 fits usize");
-                syndrome = syndrome.add(self.graph.coefficients()[edge].mul(self.hard[variable]));
+            if self
+                .graph
+                .eval_check_scalar(check, &workspace.hard)
+                .is_zero()
+            {
+                satisfied += 1;
             }
-            satisfied += u32::from(syndrome.is_zero());
         }
         satisfied
     }
 }
 
-fn aggregate(
+#[inline]
+fn validate_schedule(schedule: Schedule) -> Result<(), DecodeError> {
+    if matches!(schedule, Schedule::LayeredWindow { span: 0 }) {
+        return Err(DecodeError::InvalidScheduleSpan);
+    }
+    Ok(())
+}
+
+fn aggregate_row(
     channel: &[f32],
-    edges: &[u32],
+    edges: &[EdgeId],
     check_message: &[f32],
     order: usize,
-    excluded: Option<u32>,
+    excluded: Option<EdgeId>,
+    variable: usize,
     output: &mut [f32],
-) {
+) -> Result<(), DecodeError> {
     output.copy_from_slice(channel);
     for &edge in edges {
         if excluded == Some(edge) {
             continue;
         }
-        let edge = usize::try_from(edge).expect("u32 fits usize");
-        for symbol in 0..order {
-            output[symbol] += check_message[edge * order + symbol];
+        let base = (edge.get() as usize) * order;
+        for (dst, &src) in output.iter_mut().zip(&check_message[base..base + order]) {
+            *dst += src;
         }
     }
-    let maximum = output.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    if maximum == f32::NEG_INFINITY {
-        output.fill(0.0);
-    } else {
-        normalize_unchecked(output);
-    }
+    ops::normalize_log(output).map_err(|err| map_metric_err(err, variable))
 }
 
-fn checked_geometry(rows: usize, cols: usize) -> Result<usize, DecodeError> {
-    rows.checked_mul(cols)
-        .ok_or(DecodeError::GeometryOverflow { rows, cols })
+#[inline]
+fn argmax_normalized(row: &[f32]) -> usize {
+    let mut best_val = f32::NEG_INFINITY;
+    let mut best_idx = 0usize;
+    for (idx, &val) in row.iter().enumerate() {
+        if val > best_val {
+            best_val = val;
+            best_idx = idx;
+        }
+    }
+    best_idx
 }

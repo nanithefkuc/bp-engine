@@ -1,69 +1,74 @@
 [package]
 name = "bp-engine"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
-description = "Belief propagation: a soft-decision message-passing decoder for Tanner-graph codes"
+rust-version = "1.93"
+description = "Belief propagation: binary and non-binary soft-decision message-passing decoders over fgraph Tanner graphs"
 repository = "https://github.com/nanithefkuc/bp-engine"
-homepage = "https://github.com/nanithefkuc/bp-engine"
 license = "MIT"
 readme = "README.md"
-keywords = ["ldpc", "belief-propagation", "min-sum", "decoder", "simd"]
+keywords = ["ldpc", "belief-propagation", "min-sum", "decoder", "tanner"]
 categories = ["algorithms", "mathematics", "no-std"]
-exclude = ["/.github", "/.plans"]
-# Distributed via git only until the stack reaches 1.0; depends on siblings by
-# rev. See AGENTS.md.
-publish = false
+include = [
+    "/src/**",
+    "/tests/**",
+    "/benches/*.rs",
+    "/examples/**",
+    "/README.md",
+    "/LICENSE",
+    "/CHANGELOG.md",
+]
 
 [lib]
 path = "src/lib.rs"
 
-[features]
-default = ["std", "simd"]
-# Standard library. Required for `simdispatch` runtime CPU detection and the
-# process-wide backend cache; a `simd`-without-`std` build resolves to scalar.
-std = ["fgf/std", "simdispatch/std", "sgraph/std"]
-# The crate's own runtime-dispatched LLR message-passing kernels. Implies `std`.
-simd = ["std", "fgf/simd", "sgraph/simd"]
-# Optional frame-axis (batched-codeword) parallelism. Off by default; the
-# dependency must not enter default or no-std builds.
-parallel = ["std", "dep:rayon"]
-# The crate's own unstable surface, for benchmarking and downstream
-# experimentation. Nothing behind it is a compatibility promise.
-internals = []
-
 [dependencies]
-# Level 0 single source for SIMD capability selection; pinned to the `v0.0.0`
-# tag, matching every other kernel-owning crate in the stack. Swap this rev with
-# the dependents in the same sitting.
-simdispatch = { git = "https://github.com/nanithefkuc/simdispatch", rev = "5940194107384953cd8cd9f45c8d902b26d5686e", default-features = false }
-# GF(2^m) scalar arithmetic and packed coefficient permutations for q-ary BP.
-# Pinned to the same revision as `sgraph` so Cargo resolves one field crate.
-fgf = { git = "https://github.com/nanithefkuc/fgf", rev = "d0e331cec2e6ae5645e529597fa913db467a44cd", default-features = false }
-# Tanner-graph topology, neighbour generation, and adjacency. Pinned by rev: a
-# floating dependency is a format-break risk when the dependency feeds
-# deterministic edge sets. Pin the same rev as the rest of the stack.
-sgraph = { git = "https://github.com/nanithefkuc/sgraph", rev = "b9a9d287364cea7dd5c18146e258b627b6753620", default-features = false }
+# Binary extension fields, element arithmetic, and indexing.
+fgf = { version = "=4.5.0", default-features = false }
+# Sparse Tanner topology and weighted factor graphs.
+fgraph = { version = "=0.1.0", default-features = false }
+# Binary LLR representations, widened Evidence accumulators, Q-ary slabs, and SIMD metric kernels.
+softmetric = { version = "=0.1.0", default-features = false }
+# Optional frame-axis parallelism for batched binary decoding.
 rayon = { version = "1", optional = true }
 
-[dev-dependencies]
-# Default features pull in plotters + rayon, which this harness does not use.
-criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+criterion = { version = "=0.8.2", default-features = false, features = [
+    "cargo_bench_support",
+] }
 
 [[bench]]
 name = "decode"
 harness = false
-required-features = ["internals"]
+required-features = ["std", "simd"]
 
 [[bench]]
 name = "batch"
 harness = false
-required-features = ["internals", "parallel"]
+required-features = ["std", "simd", "parallel"]
+
+[features]
+default = ["std", "simd"]
+# Standard library for runtime CPU detection and process-wide dispatch caches.
+std = ["fgf/std", "fgraph/std", "softmetric/std"]
+# Safe runtime-dispatched SIMD kernels in dependencies; without it, portable scalar.
+simd = ["std", "fgf/simd", "fgraph/simd", "softmetric/simd"]
+# Opt-in AVX-512 kernels on capable x86-64 hosts, forwarded to dependencies.
+simd512 = ["simd", "fgf/simd512", "fgraph/simd512", "softmetric/simd512"]
+# Optional frame-axis (batched-codeword) parallelism over Rayon.
+parallel = ["std", "dep:rayon"]
+# Visibility-only access to unstable comparison/oracle helpers and edge inspection.
+internals = []
 
 [profile.bench]
 lto = "thin"
 codegen-units = 1
 
+[profile.test]
+opt-level = 1
+lto = "off"
+debug = "line-tables-only"
+
 [package.metadata.docs.rs]
-all-features = true
+features = ["simd512", "parallel"]
 rustdoc-args = ["--cfg", "docsrs"]

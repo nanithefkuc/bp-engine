@@ -1,7 +1,13 @@
-use std::num::NonZeroUsize;
+use core::num::NonZeroUsize;
 
-use bp_engine::{Decoder, MessageGraph, Schedule, SingleParity, bec_llr};
-use sgraph::{Binary, CheckId, ExplicitMatrix, Peeler, PoolConfig, VarId, VariableState};
+use bp_engine::Schedule;
+use bp_engine::binary::{Decoder, SingleParity};
+use fgraph::generate::ExplicitMatrix;
+use fgraph::peel::{Peeler, PoolConfig, VariableState};
+use fgraph::topology::{Edges, TannerGraph};
+use fgraph::weight::{Bits, Unit};
+use fgraph::{CheckId, VarId};
+use softmetric::channel::bec_llr;
 
 fn matrix() -> ExplicitMatrix {
     ExplicitMatrix::new(
@@ -13,12 +19,14 @@ fn matrix() -> ExplicitMatrix {
 }
 
 #[test]
-fn soft_bec_recovery_matches_sgraph_peeler() {
+fn soft_bec_recovery_matches_fgraph_peeler() {
     let matrix = matrix();
-    let graph = MessageGraph::from_explicit(&matrix).unwrap();
+    let graph = TannerGraph::from_explicit(&matrix).unwrap();
     let mut decoder =
-        Decoder::new(graph, SingleParity::sum_product(), Schedule::Flooding, 20).unwrap();
+        Decoder::new(&graph, SingleParity::sum_product(), Schedule::Flooding, 20).unwrap();
     decoder.set_early_termination(false);
+    let mut ws = decoder.workspace::<f32>().unwrap();
+    let mut out = [0u8; 8];
     let config = PoolConfig::new(NonZeroUsize::new(8).unwrap(), NonZeroUsize::new(5).unwrap());
 
     for word in (0u16..=255).filter(|&word| {
@@ -40,9 +48,10 @@ fn soft_bec_recovery_matches_sgraph_peeler() {
                     bec_llr(known.then_some(bit))
                 })
                 .collect();
-            let outcome = decoder.decode(&channel).unwrap();
+            decoder.decode_into(&channel, &mut ws, &mut out).unwrap();
+            let aposteriori = ws.aposteriori().unwrap();
 
-            let mut peeler = Peeler::<Binary>::new(1, config).unwrap();
+            let mut peeler = Peeler::<Bits>::new(1, config).unwrap();
             for variable in 0..8 {
                 if erasures & (1 << variable) == 0 {
                     let value = u8::from(word & (1 << variable) != 0);
@@ -50,13 +59,20 @@ fn soft_bec_recovery_matches_sgraph_peeler() {
                 }
             }
             for check in 0..matrix.rows() {
+                let row = matrix.row(check).unwrap();
+                let support: Vec<VarId> = row.iter().map(|&v| VarId::new(v)).collect();
+                let weights = vec![Unit; support.len()];
                 peeler
-                    .push_check_with(CheckId::new(check as u64), &matrix, &[0])
+                    .push_check(
+                        CheckId::new(check as u64),
+                        Edges::new(&support, &weights).unwrap(),
+                        &[0],
+                    )
                     .unwrap();
             }
 
-            for variable in 0..8 {
-                let soft_known = outcome.aposteriori[variable].is_infinite();
+            for (variable, &ll) in aposteriori.iter().enumerate() {
+                let soft_known = ll.is_infinite();
                 let peeled_known = matches!(
                     peeler.variable_state(VarId::new(variable as u64)),
                     VariableState::Known(_)

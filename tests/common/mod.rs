@@ -1,7 +1,8 @@
-use bp_engine::MessageGraph;
-use sgraph::ExplicitMatrix;
+use fgraph::generate::ExplicitMatrix;
+use fgraph::topology::TannerGraph;
 
 pub const WIFI_Z: usize = 27;
+
 const WIFI_RATE_HALF_BASE: [[i16; 24]; 12] = [
     [
         0, -1, -1, -1, 0, 0, -1, -1, 0, -1, -1, 0, 1, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
@@ -41,7 +42,7 @@ const WIFI_RATE_HALF_BASE: [[i16; 24]; 12] = [
     ],
 ];
 
-pub fn wifi_rate_half() -> MessageGraph {
+pub fn wifi_rate_half() -> TannerGraph {
     let mut offsets = Vec::with_capacity(12 * WIFI_Z + 1);
     let mut columns = Vec::new();
     offsets.push(0);
@@ -57,7 +58,7 @@ pub fn wifi_rate_half() -> MessageGraph {
         }
     }
     let matrix = ExplicitMatrix::new(offsets, columns, (24 * WIFI_Z) as u64).unwrap();
-    MessageGraph::from_explicit(&matrix).unwrap()
+    TannerGraph::from_explicit(&matrix).unwrap()
 }
 
 #[derive(Clone, Copy)]

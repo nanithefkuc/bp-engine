@@ -1,10 +1,14 @@
-//! Frame-axis parallel scaling benchmark.
+//! Frame-axis serial vs Rayon parallel batch decoding scaling benchmark.
 
 #[allow(dead_code)]
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-use bp_engine::{Decoder, OMS_BETA_I8, Schedule, SingleParity, decode_batch};
+use bp_engine::DecodeReport;
+use bp_engine::Schedule;
+use bp_engine::binary::{
+    Decoder, OMS_BETA_I8, SingleParity, decode_batch_into, decode_batch_par_into,
+};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use rayon::ThreadPoolBuilder;
 use std::hint::black_box;
@@ -14,45 +18,70 @@ const ITERATIONS: u32 = 10;
 
 fn batch_scaling(c: &mut Criterion) {
     let graph = common::wifi_rate_half();
+    let vars = graph.variable_count() as usize;
     let edge_updates = u64::from(graph.edge_count()) * u64::from(ITERATIONS) * FRAMES as u64;
-    let channels = (0..FRAMES)
-        .map(|frame| {
-            let mut channel = vec![24i8; common::WIFI_Z * 24];
-            let index = frame % channel.len();
-            channel[index] = 16;
-            channel
-        })
-        .collect::<Vec<_>>();
+    let mut channels = vec![24i8; FRAMES * vars];
+    for frame in 0..FRAMES {
+        channels[frame * vars + (frame % vars)] = 16;
+    }
+
+    let mut decoder = Decoder::new(
+        &graph,
+        SingleParity::offset_min_sum(OMS_BETA_I8),
+        Schedule::Flooding,
+        ITERATIONS,
+    )
+    .unwrap();
+    decoder.set_early_termination(false);
+
+    let mut workspaces: Vec<_> = (0..FRAMES)
+        .map(|_| decoder.workspace::<i8>().unwrap())
+        .collect();
+    let mut out = vec![0u8; FRAMES * vars];
+    let mut reports = vec![
+        DecodeReport {
+            iterations: 0,
+            satisfied_checks: 0,
+            converged: false
+        };
+        FRAMES
+    ];
 
     let mut group = c.benchmark_group("batch-scaling/wifi-648-oms-i8");
     group.throughput(Throughput::Elements(edge_updates));
-    for threads in [1usize, 2, 4, 8, 16] {
+
+    group.bench_function("serial", |bencher| {
+        bencher.iter(|| {
+            decode_batch_into(
+                &decoder,
+                black_box(&channels),
+                &mut workspaces,
+                &mut out,
+                &mut reports,
+            )
+            .unwrap();
+        });
+    });
+
+    for threads in [1usize, 2, 4, 8] {
         let pool = ThreadPoolBuilder::new()
             .num_threads(threads)
             .build()
             .unwrap();
-        let mut decoders = (0..FRAMES)
-            .map(|_| {
-                let mut decoder = Decoder::new(
-                    graph.clone(),
-                    SingleParity::offset_min_sum(OMS_BETA_I8),
-                    Schedule::Flooding,
-                    ITERATIONS,
-                )
-                .unwrap();
-                decoder.set_early_termination(false);
-                decoder
-            })
-            .collect::<Vec<_>>();
         group.bench_with_input(
-            BenchmarkId::new("threads", threads),
+            BenchmarkId::new("parallel", threads),
             &threads,
             |bencher, _| {
                 bencher.iter(|| {
                     pool.install(|| {
-                        let outcomes =
-                            decode_batch(black_box(&mut decoders), black_box(&channels)).unwrap();
-                        black_box(outcomes.len());
+                        decode_batch_par_into(
+                            &decoder,
+                            black_box(&channels),
+                            &mut workspaces,
+                            &mut out,
+                            &mut reports,
+                        )
+                        .unwrap();
                     });
                 });
             },
