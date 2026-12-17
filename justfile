@@ -54,6 +54,7 @@ validate CHECK="all":
             cargo fmt --all --check
             cargo clippy --all-targets --no-default-features -- -D warnings
             cargo clippy --all-targets -- -D warnings
+            cargo clippy --all-targets --features continuous -- -D warnings
             cargo clippy --all-targets --features parallel -- -D warnings
             cargo clippy --all-targets --features simd512 -- -D warnings
             cargo clippy --all-targets --all-features -- -D warnings
@@ -65,7 +66,7 @@ validate CHECK="all":
             ;;
         features)
             if command -v cargo-nextest >/dev/null 2>&1; then
-                for flags in "--no-default-features" "--no-default-features --features std" "" "--features parallel" "--features simd512" "--all-features"; do
+                for flags in "--no-default-features" "--no-default-features --features std" "" "--features continuous" "--features parallel" "--features simd512" "--all-features"; do
                     # shellcheck disable=SC2086
                     cargo nextest run $flags
                     # shellcheck disable=SC2086
@@ -75,6 +76,7 @@ validate CHECK="all":
                 cargo test --no-default-features
                 cargo test --no-default-features --features std
                 cargo test
+                cargo test --features continuous
                 cargo test --features parallel
                 cargo test --features simd512
                 cargo test --all-features
@@ -90,7 +92,7 @@ validate CHECK="all":
                 cov_features="--all-features"
                 cov_tiers=(scalar v4)
             else
-                cov_features="--no-default-features --features std,simd,parallel,internals"
+                cov_features="--no-default-features --features std,simd,continuous,parallel,internals"
                 cov_tiers=(scalar v3)
             fi
             if command -v cargo-nextest >/dev/null 2>&1; then
