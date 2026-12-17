@@ -1,6 +1,10 @@
 use bp_engine::binary::{
     Decoder, OMS_BETA_F32, OMS_BETA_I8, OMS_BETA_I16, SingleParity, decode_batch_into,
 };
+#[cfg(feature = "continuous")]
+use bp_engine::continuous::{
+    Decoder as ContinuousDecoder, LinearPeriodicCheck, decode_batch_into as continuous_batch_into,
+};
 use bp_engine::nonbinary::{Algorithm, CheckPlan, CheckScratch, Decoder as NonBinaryDecoder};
 use bp_engine::{DecodeReport, Schedule};
 use fgf::binary::Polynomial;
@@ -232,4 +236,78 @@ fn nonbinary_schedules_and_check_plan_allocate_nothing_after_construction() {
             "CheckPlan {algorithm:?} allocated"
         );
     }
+}
+
+#[cfg(feature = "continuous")]
+#[test]
+fn continuous_schedules_and_batch_allocate_nothing_on_calling_thread() {
+    let matrix = ExplicitMatrix::new(vec![0, 3, 6, 9], vec![0, 1, 2, 2, 3, 4, 0, 4, 5], 6).unwrap();
+    let graph = TannerGraph::from_explicit(&matrix).unwrap();
+    let weights: Box<[f64]> =
+        vec![1.0, -0.5, 0.4, 0.5, 1.0, -0.4, -0.4, 0.5, 1.0].into_boxed_slice();
+    let check = LinearPeriodicCheck::new(&graph, weights).unwrap();
+    let obs = [0.1, -0.9, 1.05, 0.05, -0.95, 0.88];
+    let mut out = [0.0_f64; 6];
+
+    for schedule in [
+        Schedule::Flooding,
+        Schedule::Layered,
+        Schedule::Shuffled,
+        Schedule::LayeredWindow { span: 2 },
+    ] {
+        let mut decoder = ContinuousDecoder::new(&graph, check.clone(), schedule, 6).unwrap();
+        decoder.set_early_termination(false);
+        let mut ws = decoder.workspace().unwrap();
+        decoder.decode_into(&obs, 0.04, &mut ws, &mut out).unwrap();
+
+        let start = alloc_count();
+        black_box(
+            decoder
+                .decode_into(black_box(&obs), 0.04, &mut ws, &mut out)
+                .unwrap(),
+        );
+        assert_eq!(
+            alloc_count() - start,
+            0,
+            "continuous {schedule:?} allocated"
+        );
+    }
+
+    let dec = ContinuousDecoder::new(&graph, check, Schedule::Layered, 6).unwrap();
+    let batch_obs = [
+        0.1, -0.9, 1.05, 0.05, -0.95, 0.88, -0.1, 0.9, -1.05, -0.05, 0.95, -0.88,
+    ];
+    let vars = [0.04_f64, 0.04_f64];
+    let mut wss = [dec.workspace().unwrap(), dec.workspace().unwrap()];
+    let mut batch_out = [0.0_f64; 12];
+    let mut reports = [DecodeReport {
+        iterations: 0,
+        satisfied_checks: 0,
+        converged: false,
+    }; 2];
+    continuous_batch_into(
+        &dec,
+        &batch_obs,
+        &vars,
+        &mut wss,
+        &mut batch_out,
+        &mut reports,
+    )
+    .unwrap();
+
+    let start = alloc_count();
+    continuous_batch_into(
+        &dec,
+        black_box(&batch_obs),
+        &vars,
+        &mut wss,
+        &mut batch_out,
+        &mut reports,
+    )
+    .unwrap();
+    assert_eq!(
+        alloc_count() - start,
+        0,
+        "continuous batch decode allocated"
+    );
 }

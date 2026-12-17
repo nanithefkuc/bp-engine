@@ -29,6 +29,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets --no-default-features -- -D warnings
       - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --all-targets --features continuous -- -D warnings
       - run: cargo clippy --all-targets --features parallel -- -D warnings
       - run: cargo clippy --all-targets --features simd512 -- -D warnings
       - run: cargo clippy --all-targets --all-features -- -D warnings
@@ -58,6 +59,8 @@ jobs:
         run: cargo nextest run --no-default-features --features std
       - if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run
+      - if: matrix.os == 'ubuntu-latest'
+        run: cargo nextest run --features continuous
       - if: matrix.os == 'ubuntu-latest'
         run: cargo nextest run --features parallel
       - if: matrix.os == 'ubuntu-latest'
@@ -120,7 +123,7 @@ jobs:
             cov_features="--all-features"
             cov_tiers=(scalar v4)
           else
-            cov_features="--no-default-features --features std,simd,parallel,internals"
+            cov_features="--no-default-features --features std,simd,continuous,parallel,internals"
             cov_tiers=(scalar v3)
           fi
           for tier in "${cov_tiers[@]}"; do
