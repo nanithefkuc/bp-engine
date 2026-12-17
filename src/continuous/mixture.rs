@@ -29,7 +29,7 @@ pub(crate) const PRUNE_RATIO: f64 = 1e-15;
 const TWO_LOG_TAIL: f64 = 72.0;
 
 /// Cap on surviving components fed directly into `O(K^2)` greedy Runnalls merging.
-const MAX_RAW_COMPONENTS: usize = 96;
+const MAX_RAW_COMPONENTS: usize = 64;
 
 /// One weighted scalar Gaussian component `weight * N(mean, variance)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -760,12 +760,18 @@ pub(crate) fn reduce_mixture_runnalls(
     debug_assert!(count >= 1);
     debug_assert!(out.len() >= max_components);
 
-    if count > MAX_RAW_COMPONENTS {
-        items[..count].sort_by(|a, b| match b.weight.total_cmp(&a.weight) {
-            Ordering::Equal => a.mean.total_cmp(&b.mean),
+    let cap = (max_components * 4).clamp(24, MAX_RAW_COMPONENTS);
+    if count > cap {
+        let cmp = |a: &Gaussian, b: &Gaussian| match b.weight.total_cmp(&a.weight) {
+            Ordering::Equal => match a.mean.total_cmp(&b.mean) {
+                Ordering::Equal => a.variance.total_cmp(&b.variance),
+                other => other,
+            },
             other => other,
-        });
-        count = MAX_RAW_COMPONENTS;
+        };
+        items[..count].select_nth_unstable_by(cap - 1, cmp);
+        count = cap;
+        items[..count].sort_unstable_by(cmp);
     }
 
     // Prune negligible components relative to peak weight.
