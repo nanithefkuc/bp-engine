@@ -29,7 +29,7 @@ pub(crate) const PRUNE_RATIO: f64 = 1e-15;
 const TWO_LOG_TAIL: f64 = 72.0;
 
 /// Cap on surviving components fed directly into `O(K^2)` greedy Runnalls merging.
-const MAX_RAW_COMPONENTS: usize = 256;
+const MAX_RAW_COMPONENTS: usize = 96;
 
 /// One weighted scalar Gaussian component `weight * N(mean, variance)`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -696,6 +696,56 @@ pub(crate) fn wrap_period(x: f64, period: f64) -> f64 {
     if w == 0.0 { 0.0 } else { w }
 }
 
+#[inline]
+fn runnalls_pair_cost(
+    a: Gaussian,
+    term_a: f64,
+    b: Gaussian,
+    term_b: f64,
+    periodic_unit: bool,
+) -> f64 {
+    let w_ij = a.weight + b.weight;
+    let inv_w = 1.0 / w_ij;
+    let delta_raw = b.mean - a.mean;
+    let delta = if periodic_unit {
+        wrap_unit(delta_raw)
+    } else {
+        delta_raw
+    };
+    let v_ij_raw = (a.weight * a.variance
+        + b.weight * b.variance
+        + a.weight * b.weight * inv_w * delta * delta)
+        * inv_w;
+    (0.5 * (w_ij * v_ij_raw.ln() - term_a - term_b)).max(0.0)
+}
+
+#[inline]
+fn merge_runnalls_pair(a: Gaussian, b: Gaussian, periodic_unit: bool) -> Gaussian {
+    let w_ij = a.weight + b.weight;
+    let inv_w = 1.0 / w_ij;
+    let delta_raw = b.mean - a.mean;
+    let delta = if periodic_unit {
+        wrap_unit(delta_raw)
+    } else {
+        delta_raw
+    };
+    let mu_raw = a.mean + (b.weight * inv_w) * delta;
+    let mu_ij = if periodic_unit {
+        wrap_unit(mu_raw)
+    } else {
+        mu_raw
+    };
+    let v_ij_raw = (a.weight * a.variance
+        + b.weight * b.variance
+        + a.weight * b.weight * inv_w * delta * delta)
+        * inv_w;
+    Gaussian {
+        weight: w_ij,
+        mean: if mu_ij == 0.0 { 0.0 } else { mu_ij },
+        variance: v_ij_raw.clamp(MIN_VARIANCE, MAX_VARIANCE),
+    }
+}
+
 /// Runnalls KL upper-bound greedy reduction on `items[..count]`.
 ///
 /// Mutates `items[..count]` in place and writes `<= max_components` normalized
@@ -711,7 +761,10 @@ pub(crate) fn reduce_mixture_runnalls(
     debug_assert!(out.len() >= max_components);
 
     if count > MAX_RAW_COMPONENTS {
-        items[..count].sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        items[..count].sort_by(|a, b| match b.weight.total_cmp(&a.weight) {
+            Ordering::Equal => a.mean.total_cmp(&b.mean),
+            other => other,
+        });
         count = MAX_RAW_COMPONENTS;
     }
 
@@ -732,52 +785,117 @@ pub(crate) fn reduce_mixture_runnalls(
     }
     count = kept.max(1);
 
-    while count > max_components {
-        let mut best_i = 0usize;
-        let mut best_j = 1usize;
-        let mut best_cost = f64::INFINITY;
-        let mut best_merged = items[0];
+    if count > max_components {
+        let mut terms = [0.0_f64; MAX_RAW_COMPONENTS];
+        for (slot, g) in terms[..count].iter_mut().zip(&items[..count]) {
+            *slot = g.weight * g.variance.ln();
+        }
+        let mut best_partner = [0_u8; MAX_RAW_COMPONENTS];
+        let mut best_cost = [f64::INFINITY; MAX_RAW_COMPONENTS];
 
         for i in 0..count - 1 {
             let a = items[i];
-            let term_a = a.weight * a.variance.ln();
-            for (offset, &b) in items[i + 1..count].iter().enumerate() {
-                let j = i + 1 + offset;
-                let w_ij = a.weight + b.weight;
-                let delta_raw = b.mean - a.mean;
-                let delta = if periodic_unit {
-                    wrap_unit(delta_raw)
-                } else {
-                    delta_raw
-                };
-                let frac_b = b.weight / w_ij;
-                let mu_raw = a.mean + frac_b * delta;
-                let mu_ij = if periodic_unit {
-                    wrap_unit(mu_raw)
-                } else {
-                    mu_raw
-                };
-                let mean_var = (a.weight * a.variance + b.weight * b.variance) / w_ij;
-                let spread = (a.weight * b.weight) / (w_ij * w_ij) * delta * delta;
-                let v_ij_raw = mean_var + spread;
-                let cost =
-                    (0.5 * (w_ij * v_ij_raw.ln() - term_a - b.weight * b.variance.ln())).max(0.0);
-                if cost < best_cost {
-                    best_cost = cost;
-                    best_i = i;
-                    best_j = j;
-                    best_merged = Gaussian {
-                        weight: w_ij,
-                        mean: if mu_ij == 0.0 { 0.0 } else { mu_ij },
-                        variance: v_ij_raw.clamp(MIN_VARIANCE, MAX_VARIANCE),
-                    };
+            let term_a = terms[i];
+            for j in (i + 1)..count {
+                let cost = runnalls_pair_cost(a, term_a, items[j], terms[j], periodic_unit);
+                if cost < best_cost[i] {
+                    best_cost[i] = cost;
+                    best_partner[i] = u8::try_from(j).expect("j < MAX_RAW_COMPONENTS <= 255");
+                }
+                if cost < best_cost[j] {
+                    best_cost[j] = cost;
+                    best_partner[j] = u8::try_from(i).expect("i < MAX_RAW_COMPONENTS <= 255");
                 }
             }
         }
 
-        items[best_i] = best_merged;
-        items[best_j] = items[count - 1];
-        count -= 1;
+        loop {
+            let mut best_a = 0usize;
+            let mut global_min = best_cost[0];
+            for (i, &c) in best_cost[..count].iter().enumerate().skip(1) {
+                if c < global_min {
+                    global_min = c;
+                    best_a = i;
+                }
+            }
+            let b = usize::from(best_partner[best_a]);
+            let (best_i, best_j) = if best_a < b { (best_a, b) } else { (b, best_a) };
+
+            let merged = merge_runnalls_pair(items[best_i], items[best_j], periodic_unit);
+            items[best_i] = merged;
+            terms[best_i] = merged.weight * merged.variance.ln();
+
+            let last = count - 1;
+            if best_j != last {
+                items[best_j] = items[last];
+                terms[best_j] = terms[last];
+                best_cost[best_j] = best_cost[last];
+                best_partner[best_j] = best_partner[last];
+            }
+            count = last;
+            if count <= max_components {
+                break;
+            }
+
+            let mut dirty = [false; MAX_RAW_COMPONENTS];
+            dirty[best_i] = true;
+            for k in 0..count {
+                if k == best_i {
+                    continue;
+                }
+                let p = usize::from(best_partner[k]);
+                if p == best_i || p == best_j {
+                    dirty[k] = true;
+                } else if best_j != last && p == last {
+                    best_partner[k] = u8::try_from(best_j).expect("best_j < MAX_RAW_COMPONENTS");
+                }
+            }
+
+            let a_bi = items[best_i];
+            let t_bi = terms[best_i];
+            let mut min_bi = f64::INFINITY;
+            let mut partner_bi = 0usize;
+            for m in 0..count {
+                if m == best_i {
+                    continue;
+                }
+                let c = runnalls_pair_cost(a_bi, t_bi, items[m], terms[m], periodic_unit);
+                if c < min_bi {
+                    min_bi = c;
+                    partner_bi = m;
+                }
+                if !dirty[m] && c < best_cost[m] {
+                    best_cost[m] = c;
+                    best_partner[m] = u8::try_from(best_i).expect("best_i < MAX_RAW_COMPONENTS");
+                }
+            }
+            best_cost[best_i] = min_bi;
+            best_partner[best_i] =
+                u8::try_from(partner_bi).expect("partner_bi < MAX_RAW_COMPONENTS");
+            dirty[best_i] = false;
+
+            for k in 0..count {
+                if !dirty[k] {
+                    continue;
+                }
+                let ak = items[k];
+                let tk = terms[k];
+                let mut min_k = f64::INFINITY;
+                let mut partner_k = 0usize;
+                for m in 0..count {
+                    if m == k {
+                        continue;
+                    }
+                    let c = runnalls_pair_cost(ak, tk, items[m], terms[m], periodic_unit);
+                    if c < min_k {
+                        min_k = c;
+                        partner_k = m;
+                    }
+                }
+                best_cost[k] = min_k;
+                best_partner[k] = u8::try_from(partner_k).expect("partner_k < MAX_RAW_COMPONENTS");
+            }
+        }
     }
 
     // Normalize final weights so their sum is 1.0 and order descending by weight for determinism.
@@ -1172,5 +1290,74 @@ mod tests {
         ];
         let mv = MixtureView::new(&bimodal).unwrap();
         assert!((mv.map_estimate() - 0.0).abs() < 1e-6);
+    }
+
+    fn naive_reduce_oracle(
+        src: &[Gaussian],
+        max_components: usize,
+        periodic_unit: bool,
+    ) -> alloc::vec::Vec<Gaussian> {
+        let mut items = src.to_vec();
+        let mut count = items.len();
+        while count > max_components {
+            let mut best_i = 0usize;
+            let mut best_j = 1usize;
+            let mut best_cost = f64::INFINITY;
+            for i in 0..count - 1 {
+                let ta = items[i].weight * items[i].variance.ln();
+                for j in (i + 1)..count {
+                    let tb = items[j].weight * items[j].variance.ln();
+                    let c = runnalls_pair_cost(items[i], ta, items[j], tb, periodic_unit);
+                    if c < best_cost {
+                        best_cost = c;
+                        best_i = i;
+                        best_j = j;
+                    }
+                }
+            }
+            items[best_i] = merge_runnalls_pair(items[best_i], items[best_j], periodic_unit);
+            items[best_j] = items[count - 1];
+            count -= 1;
+        }
+        let sum: f64 = items[..count].iter().map(|g| g.weight).sum();
+        for g in &mut items[..count] {
+            g.weight /= sum;
+            g.variance = g.variance.clamp(MIN_VARIANCE, MAX_VARIANCE);
+            if periodic_unit {
+                g.mean = wrap_unit(g.mean);
+            }
+        }
+        items[..count].sort_by(|a, b| match b.weight.total_cmp(&a.weight) {
+            Ordering::Equal => a.mean.total_cmp(&b.mean),
+            other => other,
+        });
+        items.truncate(count);
+        items
+    }
+
+    #[test]
+    fn reduce_runnalls_matches_naive_oracle_periodic_and_localized() {
+        let mut inputs = alloc::vec::Vec::new();
+        for i in 0..24usize {
+            let f = f64::from(u16::try_from(i).unwrap());
+            let w = 0.01 * (1.0 + ((i * 7 + 3) % 13) as f64);
+            let mu = -0.45 + 0.039 * f;
+            let var = 0.01 + 0.004 * f64::from(u16::try_from(i % 5).unwrap());
+            inputs.push(Gaussian::new_unchecked(w, mu, var));
+        }
+
+        for periodic_unit in [false, true] {
+            let mut work = inputs.clone();
+            let n_in = work.len();
+            let mut out = [Gaussian::new_unchecked(1.0, 0.0, 1.0); MAX_MIXTURE_COMPONENTS];
+            let k = reduce_mixture_runnalls(&mut work, n_in, 6, periodic_unit, &mut out);
+            let ref_out = naive_reduce_oracle(&inputs, 6, periodic_unit);
+            assert_eq!(k, ref_out.len());
+            for (a, b) in out[..k].iter().zip(&ref_out) {
+                assert!((a.weight - b.weight).abs() < 1e-12);
+                assert!((a.mean - b.mean).abs() < 1e-12);
+                assert!((a.variance - b.variance).abs() < 1e-12);
+            }
+        }
     }
 }
