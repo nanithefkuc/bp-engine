@@ -5,7 +5,9 @@ use crate::DecodeError;
 use crate::error::alloc_slice;
 use alloc::boxed::Box;
 use core::cmp::Ordering;
-use core::f64::consts::PI;
+
+/// `-0.5 * ln(2 * pi)`.
+const NEG_HALF_LOG_2PI: f64 = -0.918_938_533_204_672_7;
 
 /// Hard upper bound on components retained per Gaussian mixture (`16`).
 pub const MAX_MIXTURE_COMPONENTS: usize = 16;
@@ -671,29 +673,33 @@ pub(crate) fn round_away(x: f64) -> f64 {
     if r == 0.0 { 0.0 } else { r }
 }
 
-/// Wrap `x` into `[-0.5, 0.5)`.
+/// Wrap `x` into `[-0.5, 0.5)` without branches.
 #[inline]
 pub(crate) fn wrap_unit(x: f64) -> f64 {
-    let mut w = x - round_away(x);
-    if w >= 0.5 {
-        w -= 1.0;
-    } else if w < -0.5 {
-        w += 1.0;
-    }
-    if w == 0.0 { 0.0 } else { w }
+    let w = x - x.round();
+    let w = w - f64::from(u8::from(w >= 0.5)) + f64::from(u8::from(w < -0.5));
+    w + 0.0
 }
 
-/// Wrap `x` into `[-0.5 * period, 0.5 * period)`.
+/// Wrap `x` into `[-0.5 * period, 0.5 * period)` using precomputed `inv_period = 1.0 / period`.
+#[inline]
+pub(crate) fn wrap_period_inv(x: f64, period: f64, inv_period: f64) -> f64 {
+    let half = 0.5 * period;
+    let w = x - (x * inv_period).round() * period;
+    let adj = if w >= half {
+        -period
+    } else if w < -half {
+        period
+    } else {
+        0.0
+    };
+    (w + adj) + 0.0
+}
+
+#[cfg(test)]
 #[inline]
 pub(crate) fn wrap_period(x: f64, period: f64) -> f64 {
-    let half = 0.5 * period;
-    let mut w = x - round_away(x / period) * period;
-    if w >= half {
-        w -= period;
-    } else if w < -half {
-        w += period;
-    }
-    if w == 0.0 { 0.0 } else { w }
+    wrap_period_inv(x, period, 1.0 / period)
 }
 
 #[inline]
@@ -972,10 +978,15 @@ pub(crate) fn convolve_mixtures(
 }
 
 /// Multiply a localized mixture `loc` by a check message `chk` (under `envelope`).
+///
+/// When `period_cache` is `Some((inv_period, neg_ln_period))`, avoids recomputing
+/// `1.0 / period` and `-period.ln()` per update.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn multiply_localized_with_check(
     loc: &[Gaussian],
     chk: &[Gaussian],
     envelope: CheckEnvelope,
+    period_cache: Option<(f64, f64)>,
     config: &MixtureConfig,
     log_raw: &mut [(f64, f64, f64)],
     raw_buf: &mut [Gaussian],
@@ -993,20 +1004,24 @@ pub(crate) fn multiply_localized_with_check(
         CheckEnvelope::Localized => None,
     };
 
-    let neg_half_log_2pi = -0.5 * (2.0 * PI).ln();
+    let mut log_wm_buf = [0.0_f64; MAX_MIXTURE_COMPONENTS];
+    for (slot, m) in log_wm_buf[..chk.len()].iter_mut().zip(chk) {
+        *slot = m.weight.ln();
+    }
+    let log_wm_slice = &log_wm_buf[..chk.len()];
     let mut count = 0usize;
     let mut max_log_w = f64::NEG_INFINITY;
 
     match period {
         Some(period) => {
+            let (inv_period, log_inv_period) =
+                period_cache.unwrap_or_else(|| (1.0 / period, -period.ln()));
             let flat_var_cutoff = FLAT_COMB_THRESHOLD * period * period;
-            let log_inv_period = -period.ln();
             let b_max = config.max_periodic_radius();
 
             for a in loc {
                 let log_wa = a.weight.ln();
-                for m in chk {
-                    let log_wm = m.weight.ln();
+                for (m, &log_wm) in chk.iter().zip(log_wm_slice) {
                     if m.variance >= flat_var_cutoff {
                         let log_w = log_wa + log_wm + log_inv_period;
                         if log_w > max_log_w {
@@ -1021,14 +1036,15 @@ pub(crate) fn multiply_localized_with_check(
                     }
 
                     let v_sum = a.variance + m.variance;
+                    let inv_vsum = 1.0 / v_sum;
                     let half_log_vsum = 0.5 * v_sum.ln();
-                    let inv_2vsum = 0.5 / v_sum;
-                    let ratio_a = a.variance / v_sum;
+                    let inv_2vsum = 0.5 * inv_vsum;
+                    let ratio_a = a.variance * inv_vsum;
                     let v_post =
-                        (a.variance * m.variance / v_sum).clamp(MIN_VARIANCE, MAX_VARIANCE);
+                        (a.variance * m.variance * inv_vsum).clamp(MIN_VARIANCE, MAX_VARIANCE);
 
-                    let z_star = round_away((a.mean - m.mean) / period);
-                    let raw_rad = ((TWO_LOG_TAIL * v_sum).sqrt() / period).ceil();
+                    let z_star = round_away((a.mean - m.mean) * inv_period);
+                    let raw_rad = ((TWO_LOG_TAIL * v_sum).sqrt() * inv_period).ceil();
                     let b_eff = if raw_rad.is_finite() && raw_rad >= 1.0 {
                         let r_usize = if raw_rad >= b_max as f64 {
                             b_max
@@ -1040,14 +1056,13 @@ pub(crate) fn multiply_localized_with_check(
                         1
                     };
 
+                    let base_log_w = log_wa + log_wm + NEG_HALF_LOG_2PI - half_log_vsum;
                     let b_i32 = i32::try_from(b_eff).expect("b_eff <= 16");
                     for delta in -b_i32..=b_i32 {
                         let z = z_star + f64::from(delta);
                         let nu_z = m.mean + z * period;
                         let diff = nu_z - a.mean;
-                        let log_w = log_wa + log_wm + neg_half_log_2pi
-                            - half_log_vsum
-                            - diff * diff * inv_2vsum;
+                        let log_w = base_log_w - diff * diff * inv_2vsum;
                         if log_w > max_log_w {
                             max_log_w = log_w;
                         }
@@ -1063,18 +1078,19 @@ pub(crate) fn multiply_localized_with_check(
         None => {
             for a in loc {
                 let log_wa = a.weight.ln();
-                for m in chk {
+                for (m, &log_wm) in chk.iter().zip(log_wm_slice) {
                     let v_sum = a.variance + m.variance;
+                    let inv_vsum = 1.0 / v_sum;
                     let diff = m.mean - a.mean;
-                    let log_w = log_wa + m.weight.ln() + neg_half_log_2pi
+                    let log_w = log_wa + log_wm + NEG_HALF_LOG_2PI
                         - 0.5 * v_sum.ln()
-                        - (diff * diff) / (2.0 * v_sum);
+                        - diff * diff * (0.5 * inv_vsum);
                     if log_w > max_log_w {
                         max_log_w = log_w;
                     }
-                    let mu_post = a.mean + (a.variance / v_sum) * diff;
+                    let mu_post = a.mean + (a.variance * inv_vsum) * diff;
                     let v_post =
-                        (a.variance * m.variance / v_sum).clamp(MIN_VARIANCE, MAX_VARIANCE);
+                        (a.variance * m.variance * inv_vsum).clamp(MIN_VARIANCE, MAX_VARIANCE);
                     if count < log_raw.len() {
                         log_raw[count] = (log_w, mu_post, v_post);
                         count += 1;
@@ -1103,22 +1119,27 @@ pub(crate) fn multiply_localized_pair(
     raw_buf: &mut [Gaussian],
     out: &mut [Gaussian],
 ) -> usize {
-    let neg_half_log_2pi = -0.5 * (2.0 * PI).ln();
+    let mut log_wb_buf = [0.0_f64; MAX_MIXTURE_COMPONENTS];
+    for (slot, gb) in log_wb_buf[..b.len()].iter_mut().zip(b) {
+        *slot = gb.weight.ln();
+    }
+    let log_wb_slice = &log_wb_buf[..b.len()];
     let mut count = 0usize;
     let mut max_log_w = f64::NEG_INFINITY;
     for ga in a {
         let log_wa = ga.weight.ln();
-        for gb in b {
+        for (gb, &log_wb) in b.iter().zip(log_wb_slice) {
             let v_sum = ga.variance + gb.variance;
+            let inv_vsum = 1.0 / v_sum;
             let diff = gb.mean - ga.mean;
-            let log_w = log_wa + gb.weight.ln() + neg_half_log_2pi
+            let log_w = log_wa + log_wb + NEG_HALF_LOG_2PI
                 - 0.5 * v_sum.ln()
-                - (diff * diff) / (2.0 * v_sum);
+                - diff * diff * (0.5 * inv_vsum);
             if log_w > max_log_w {
                 max_log_w = log_w;
             }
-            let mu_post = ga.mean + (ga.variance / v_sum) * diff;
-            let v_post = (ga.variance * gb.variance / v_sum).clamp(MIN_VARIANCE, MAX_VARIANCE);
+            let mu_post = ga.mean + (ga.variance * inv_vsum) * diff;
+            let v_post = (ga.variance * gb.variance * inv_vsum).clamp(MIN_VARIANCE, MAX_VARIANCE);
             log_raw[count] = (log_w, mu_post, v_post);
             count += 1;
         }
@@ -1179,26 +1200,34 @@ pub(crate) fn map_mode_estimate(items: &[Gaussian]) -> f64 {
     if items.len() == 1 {
         return x;
     }
+    let n = items.len();
+    let mut base_log = [0.0_f64; MAX_MIXTURE_COMPONENTS];
+    let mut inv_var = [0.0_f64; MAX_MIXTURE_COMPONENTS];
+    for i in 0..n {
+        let g = items[i];
+        base_log[i] = g.weight.ln() - 0.5 * g.variance.ln();
+        inv_var[i] = 1.0 / g.variance;
+    }
     for _ in 0..2 {
         let mut max_log = f64::NEG_INFINITY;
         let mut logs = [0.0_f64; MAX_MIXTURE_COMPONENTS];
-        for (slot, g) in logs[..items.len()].iter_mut().zip(items) {
-            let d = x - g.mean;
-            let l = g.weight.ln() - 0.5 * g.variance.ln() - (0.5 * d * d) / g.variance;
-            *slot = l;
+        for i in 0..n {
+            let d = x - items[i].mean;
+            let l = base_log[i] - 0.5 * d * d * inv_var[i];
+            logs[i] = l;
             if l > max_log {
                 max_log = l;
             }
         }
         let mut num = 0.0;
         let mut den = 0.0;
-        for (&l, g) in logs[..items.len()].iter().zip(items) {
-            let rel = l - max_log;
+        for i in 0..n {
+            let rel = logs[i] - max_log;
             if rel < -36.0 {
                 continue;
             }
-            let r = rel.exp() / g.variance;
-            num += r * g.mean;
+            let r = rel.exp() * inv_var[i];
+            num += r * items[i].mean;
             den += r;
         }
         if den > 0.0 && num.is_finite() {

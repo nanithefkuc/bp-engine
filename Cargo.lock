@@ -455,9 +455,9 @@ dependencies = [
 
 [[package]]
 name = "softmetric"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4b6c1cb9763135bae342443ad3f1232efa239c133816e7cef0f93063b264efd"
+checksum = "cabe5beeba2ff8a849525c113d8530a8b1b0c6e378436e2950923e474e4f17d8"
 dependencies = [
  "archmage",
  "fgf",

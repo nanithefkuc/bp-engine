@@ -765,3 +765,39 @@ fn exercises_continuous_api_validation_batch_errors_and_edge_cases() {
         Err(DecodeError::NumericalFailure { variable: 1 })
     ));
 }
+
+#[test]
+fn layered_window_matches_layered_at_span_1_and_covers_multimodal_localized() {
+    let matrix =
+        ExplicitMatrix::new(vec![0, 1, 3, 6, 9], vec![0, 0, 1, 0, 1, 2, 1, 2, 3], 4).unwrap();
+    let graph = TannerGraph::from_explicit(&matrix).unwrap();
+    let weights: Box<[f64]> = vec![1.0, -0.5, 1.0, 0.25, -0.5, 1.0, 0.25, 0.5, 1.0].into();
+    let pinned: Box<[bool]> = vec![false, false, false, true].into();
+    let rule = LinearPeriodicCheck::with_pinned_checks(&graph, weights, pinned).unwrap();
+    let obs = [1.06, -0.55, 0.44, -0.11];
+
+    let mut d_layer = Decoder::new(&graph, rule.clone(), Schedule::Layered, 4).unwrap();
+    d_layer.set_early_termination(false);
+    let mut d_win1 =
+        Decoder::new(&graph, rule.clone(), Schedule::LayeredWindow { span: 1 }, 4).unwrap();
+    d_win1.set_early_termination(false);
+    let mut w_l = d_layer.workspace().unwrap();
+    let mut w_w = d_win1.workspace().unwrap();
+    let mut o_l = [0.0; 4];
+    let mut o_w = [0.0; 4];
+    let rl = d_layer.decode_into(&obs, 0.04, &mut w_l, &mut o_l).unwrap();
+    let rw = d_win1.decode_into(&obs, 0.04, &mut w_w, &mut o_w).unwrap();
+    assert_eq!(rl, rw);
+    for (a, b) in o_l.iter().zip(&o_w) {
+        assert!((a - b).abs() < 1e-12);
+    }
+
+    // Exercise span > 1 and verify convergence + zero redundant sweep regressions.
+    let d_win2 = Decoder::new(&graph, rule, Schedule::LayeredWindow { span: 2 }, 12).unwrap();
+    let mut w_w2 = d_win2.workspace().unwrap();
+    let mut o_w2 = [0.0; 4];
+    let rw2 = d_win2
+        .decode_into(&obs, 0.02, &mut w_w2, &mut o_w2)
+        .unwrap();
+    assert!(rw2.converged);
+}

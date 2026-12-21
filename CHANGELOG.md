@@ -19,6 +19,29 @@ Notable releases of `bp-engine` are indexed below.
 
 ### Changed
 
+- Binary flooding check updates (`#3`) removed the fixed
+  `SIMD_CHECK_THRESHOLD = 32`, `scalar_int_min_sum`, and `scalar_f32_min_sum`,
+  delegating min-sum check updates at all degrees (and `SumProduct` on integer
+  LLRs) directly to `softmetric::ops`; `layered_int` and `layered_f32` retain
+  two-pass L1-resident fused loops (`FUSED_INT_MAX_DEG = 32`,
+  `FUSED_F32_MAX_DEG = 16`), `flooding_f32` retains the inline `f64` polynomial
+  `spa_f32_check` (falling back to
+  `softmetric::ops::sum_product_extrinsic_scaled_with_scratch` for extreme
+  magnitudes) because `softmetric` `0.1.1`'s `[0.02, 18.0]` `SPA` guard regressed
+  short checks, and AoS gather/scatter striped batching is kept out of
+  `decode_batch_into` pending an additive SoA workspace API.
+- Non-binary Extended Min-Sum (`#4`) replaced quadratic per-target recomputation
+  with forward/backward prefix-suffix sparse Bubble-Check merging (with inverse
+  permutation lookup tables and linear frontier / max-heap selection), and
+  non-binary variable refresh switched to `O(deg_v * q)` / incremental `O(q)`
+  `f64` sum and `-inf` count tracking with extreme-magnitude drift recompute.
+- Continuous Gaussian-mixture BP (`#5`) switched periodic wrapping to branchless
+  `wrap_unit` / `wrap_period_inv`, precomputed edge reciprocals and squared
+  weights in `LinearPeriodicCheck`, cached per-edge `(1 / period, -ln(period))`
+  in `continuous::Workspace`, hoisted invariant `ln()` and reciprocal terms in
+  `multiply_localized_with_check`, `multiply_localized_pair`, and
+  `map_mode_estimate`, and switched `layered_iteration` neighbor traversal to
+  `TannerGraph::check_neighbors`.
 - Relaxed `fgf`, `fgraph`, `softmetric`, `rayon`, and `criterion` constraints
   in `Cargo.toml` to SemVer caret floors (`4.5.0`, `0.1.0`, `0.1.0`, `1.12.0`,
   `0.8`).

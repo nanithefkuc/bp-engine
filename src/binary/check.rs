@@ -342,6 +342,9 @@ fn fast_ln_f64(z: f64) -> f64 {
 pub(crate) fn spa_f32_check(inbox: &mut [f32], scale: f32, scratch: &mut [f64]) {
     // tanh(24.0 / 2.0): checks with fewer than two edges at |x| <= 24.0
     // fall back to exact boxplus_f64 to avoid near-1.0 cancellation.
+    // Inline polynomial evaluation is retained here because softmetric 0.1.1's
+    // SIMD spa_fast_f64 guards on [0.02, 18.0] and dispatches slower than this
+    // loop on short Wi-Fi check degrees.
     const TANH_12: f64 = 0.999_999_999_924_497_3;
 
     let n = inbox.len();
@@ -353,7 +356,6 @@ pub(crate) fn spa_f32_check(inbox: &mut [f32], scale: f32, scratch: &mut [f64]) 
     let (th, prefix) = scratch[..2 * n].split_at_mut(n);
     let scale_f64 = f64::from(scale);
     let inv_scale = 1.0 / scale_f64;
-
     for (&raw, t_slot) in inbox.iter().zip(th.iter_mut()) {
         let x = f64::from(raw) * inv_scale;
         let abs = x.abs();
