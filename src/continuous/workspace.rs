@@ -24,6 +24,9 @@ pub struct Workspace {
     pub(crate) chk_msg: Box<[Gaussian]>,
     pub(crate) chk_len: Box<[u8]>,
     pub(crate) chk_env: Box<[CheckEnvelope]>,
+    pub(crate) chk_cached_period: Box<[f64]>,
+    pub(crate) chk_inv_period: Box<[f64]>,
+    pub(crate) chk_neg_ln_period: Box<[f64]>,
     pub(crate) posterior: Box<[Gaussian]>,
     pub(crate) posterior_len: Box<[u8]>,
     pub(crate) hard: Box<[f64]>,
@@ -81,6 +84,9 @@ impl Workspace {
             chk_msg: alloc_slice(edge_slots, dummy)?,
             chk_len: alloc_slice(edges, 1)?,
             chk_env: alloc_slice(edges, CheckEnvelope::Identity)?,
+            chk_cached_period: alloc_slice(edges, 0.0)?,
+            chk_inv_period: alloc_slice(edges, 0.0)?,
+            chk_neg_ln_period: alloc_slice(edges, 0.0)?,
             posterior: alloc_slice(var_slots, dummy)?,
             posterior_len: alloc_slice(variables, 1)?,
             hard: alloc_slice(variables, 0.0)?,
@@ -104,6 +110,9 @@ impl Workspace {
         self.chk_msg.fill(dummy);
         self.chk_len.fill(1);
         self.chk_env.fill(CheckEnvelope::Identity);
+        self.chk_cached_period.fill(0.0);
+        self.chk_inv_period.fill(0.0);
+        self.chk_neg_ln_period.fill(0.0);
         self.posterior.fill(dummy);
         self.posterior_len.fill(1);
         self.hard.fill(0.0);

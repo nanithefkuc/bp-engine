@@ -25,6 +25,7 @@ pub struct Decoder<'g, F: BinaryField> {
     early_termination: bool,
     order: usize,
     permutations: Box<[u32]>,
+    inv_permutations: Box<[u32]>,
 }
 
 impl<'g, F: BinaryField> Decoder<'g, F> {
@@ -49,13 +50,15 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
         let _ = checked_geometry(graph.variable_count() as usize, order)?;
         let _ = checked_geometry(graph.max_check_degree() as usize, order)?;
 
-        let permutations = build_permutations::<F>(
+        let with_inv = matches!(algorithm, Algorithm::ExtendedMinSum { .. });
+        let (permutations, inv_permutations) = build_permutations::<F>(
             (0..edges).map(|idx| {
                 let eid = EdgeId::new(u32::try_from(idx).expect("validated edge count"));
                 graph.edge_coefficient(eid).unwrap_or(Elem::<F>::ZERO)
             }),
             edges,
             order,
+            with_inv,
         )?;
 
         Ok(Self {
@@ -66,6 +69,7 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
             early_termination: true,
             order,
             permutations,
+            inv_permutations,
         })
     }
 
@@ -250,6 +254,20 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
         workspace.check_message.fill(0.0);
         let ch_slice = channel.as_slice();
         workspace.aposteriori.copy_from_slice(ch_slice);
+        for ((sum_slot, inf_slot), &ch) in workspace
+            .var_sum
+            .iter_mut()
+            .zip(workspace.var_inf_cnt.iter_mut())
+            .zip(ch_slice.iter())
+        {
+            if ch == f32::NEG_INFINITY {
+                *sum_slot = 0.0;
+                *inf_slot = 1;
+            } else {
+                *sum_slot = f64::from(ch);
+                *inf_slot = 0;
+            }
+        }
         channel.hard_into(&mut workspace.hard);
         let topo = self.graph.topology();
         let edges = topo.edge_count() as usize;
@@ -268,10 +286,10 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
         workspace: &mut Workspace<F>,
     ) -> Result<(), DecodeError> {
         for check in 0..self.graph.check_count() {
-            self.update_check(check, workspace)?;
+            self.update_check(channel, check, workspace, false)?;
         }
         for var in 0..self.graph.variable_count() {
-            self.refresh_variable(channel, var, workspace)?;
+            self.refresh_variable_flooding(channel, var, workspace)?;
         }
         Ok(())
     }
@@ -289,15 +307,13 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
             let end = start.saturating_add(span).min(check_count);
             for check in start..end {
                 let range = topo.check_edge_range(check).expect("validated check");
-                for edge_idx in range.clone() {
-                    self.refresh_edge(channel, EdgeId::new(edge_idx as u32), workspace)?;
+                let neighbors = topo.check_neighbors(check).expect("validated check");
+                for (pos, &var) in neighbors.iter().enumerate() {
+                    self.refresh_edge_from_sum(var, range.start + pos, workspace)?;
                 }
-                self.update_check(check, workspace)?;
-                for edge_idx in range {
-                    let var = topo
-                        .edge_variable(EdgeId::new(edge_idx as u32))
-                        .expect("validated edge");
-                    self.refresh_posterior(channel, var, workspace)?;
+                self.update_check(channel, check, workspace, true)?;
+                for &var in neighbors {
+                    self.refresh_posterior_from_sum(var, workspace)?;
                 }
             }
             start = end;
@@ -312,37 +328,54 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
     ) -> Result<(), DecodeError> {
         let topo = self.graph.topology();
         for var in 0..topo.variable_count() {
-            self.refresh_variable(channel, var, workspace)?;
+            self.refresh_posterior_from_sum(var, workspace)?;
             let var_edges = topo.variable_edges(var).expect("validated variable");
             for &edge in var_edges {
+                self.refresh_edge_from_sum(var, edge.get() as usize, workspace)?;
+            }
+            for &edge in var_edges {
                 let check = topo.edge_check(edge).expect("validated edge");
-                self.update_check(check, workspace)?;
-                let check_range = topo.check_edge_range(check).expect("validated check");
-                for affected_edge_idx in check_range {
-                    let affected = topo
-                        .edge_variable(EdgeId::new(affected_edge_idx as u32))
-                        .expect("validated edge");
-                    self.refresh_posterior(channel, affected, workspace)?;
+                self.update_check(channel, check, workspace, true)?;
+                let neighbors = topo.check_neighbors(check).expect("validated check");
+                for &affected in neighbors {
+                    self.refresh_posterior_from_sum(affected, workspace)?;
                 }
             }
         }
         Ok(())
     }
 
-    fn update_check(&self, check: u32, workspace: &mut Workspace<F>) -> Result<(), DecodeError> {
+    fn update_check(
+        &self,
+        channel: &[f32],
+        check: u32,
+        workspace: &mut Workspace<F>,
+        track_delta: bool,
+    ) -> Result<(), DecodeError> {
         let topo = self.graph.topology();
         let range = topo.check_edge_range(check).expect("validated check");
+        let neighbors = topo.check_neighbors(check).expect("validated check");
         let degree = range.len();
         let slice_range = range.start * self.order..range.end * self.order;
         let incoming = &workspace.variable_message[slice_range.clone()];
         let perms = &self.permutations[slice_range.clone()];
+        let inv_perms = if self.inv_permutations.is_empty() {
+            &[]
+        } else {
+            &self.inv_permutations[slice_range.clone()]
+        };
         let outgoing = &mut workspace.check_message[slice_range];
+        let var_sum = &mut workspace.var_sum;
+        let var_inf_cnt = &mut workspace.var_inf_cnt;
         let order = self.order;
         let edge_start = range.start;
+        let mut drift_mask = 0u64;
+        let mut drift_any = false;
 
         update_check_with_sink(
             incoming,
             perms,
+            inv_perms,
             CheckShape {
                 degree,
                 order,
@@ -352,7 +385,44 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
             },
             &mut workspace.scratch,
             |target, row| {
-                outgoing[target * order..(target + 1) * order].copy_from_slice(row);
+                let chk_slice = &mut outgoing[target * order..(target + 1) * order];
+                if track_delta {
+                    let var = neighbors[target] as usize;
+                    let sum_slice = &mut var_sum[var * order..(var + 1) * order];
+                    let inf_slice = &mut var_inf_cnt[var * order..(var + 1) * order];
+                    let mut target_drift = false;
+                    for (((old_slot, &new_val), sum_slot), inf_slot) in chk_slice
+                        .iter_mut()
+                        .zip(row.iter())
+                        .zip(sum_slice.iter_mut())
+                        .zip(inf_slice.iter_mut())
+                    {
+                        let old_val = *old_slot;
+                        *old_slot = new_val;
+                        if old_val != new_val {
+                            if old_val == f32::NEG_INFINITY {
+                                *inf_slot = inf_slot.saturating_sub(1);
+                            } else {
+                                target_drift |= old_val.abs() > 1.0e6;
+                                *sum_slot -= f64::from(old_val);
+                            }
+                            if new_val == f32::NEG_INFINITY {
+                                *inf_slot += 1;
+                            } else {
+                                target_drift |= new_val.abs() > 1.0e6;
+                                *sum_slot += f64::from(new_val);
+                            }
+                        }
+                    }
+                    if target_drift {
+                        if target < 64 {
+                            drift_mask |= 1u64 << target;
+                        }
+                        drift_any = true;
+                    }
+                } else {
+                    chk_slice.copy_from_slice(row);
+                }
                 Ok(())
             },
         )
@@ -370,70 +440,141 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
                     .unwrap_or(variable),
             },
             other => other,
-        })
-    }
+        })?;
 
-    fn refresh_variable(
-        &self,
-        channel: &[f32],
-        variable: u32,
-        workspace: &mut Workspace<F>,
-    ) -> Result<(), DecodeError> {
-        self.refresh_posterior(channel, variable, workspace)?;
-        for &edge in self
-            .graph
-            .topology()
-            .variable_edges(variable)
-            .expect("validated variable")
-        {
-            self.refresh_edge(channel, edge, workspace)?;
+        if track_delta && drift_any {
+            for (target, &var) in neighbors.iter().enumerate() {
+                if target >= 64 || (drift_mask & (1u64 << target)) != 0 {
+                    self.recompute_var_sum(channel, var, workspace);
+                }
+            }
         }
         Ok(())
     }
 
-    fn refresh_edge(
-        &self,
-        channel: &[f32],
-        edge: EdgeId,
-        workspace: &mut Workspace<F>,
-    ) -> Result<(), DecodeError> {
-        let topo = self.graph.topology();
-        let var = topo.edge_variable(edge).expect("validated edge");
-        let var_idx = var as usize;
-        let edges = topo.variable_edges(var).expect("validated variable");
-        let eidx = edge.get() as usize;
-        aggregate_row(
-            &channel[var_idx * self.order..(var_idx + 1) * self.order],
-            edges,
-            &workspace.check_message,
-            self.order,
-            Some(edge),
-            var_idx,
-            &mut workspace.variable_message[eidx * self.order..(eidx + 1) * self.order],
-        )
+    fn recompute_var_sum(&self, channel: &[f32], variable: u32, workspace: &mut Workspace<F>) {
+        let var_idx = variable as usize;
+        let order = self.order;
+        let range = var_idx * order..(var_idx + 1) * order;
+        let sum_slice = &mut workspace.var_sum[range.clone()];
+        let inf_slice = &mut workspace.var_inf_cnt[range.clone()];
+        for ((sum_slot, inf_slot), &ch) in sum_slice
+            .iter_mut()
+            .zip(inf_slice.iter_mut())
+            .zip(&channel[range])
+        {
+            if ch == f32::NEG_INFINITY {
+                *sum_slot = 0.0;
+                *inf_slot = 1;
+            } else {
+                *sum_slot = f64::from(ch);
+                *inf_slot = 0;
+            }
+        }
+        let edges = self
+            .graph
+            .topology()
+            .variable_edges(variable)
+            .expect("validated variable");
+        for &edge in edges {
+            let base = (edge.get() as usize) * order;
+            let chk = &workspace.check_message[base..base + order];
+            for ((sum_slot, inf_slot), &val) in sum_slice
+                .iter_mut()
+                .zip(inf_slice.iter_mut())
+                .zip(chk.iter())
+            {
+                if val == f32::NEG_INFINITY {
+                    *inf_slot += 1;
+                } else {
+                    *sum_slot += f64::from(val);
+                }
+            }
+        }
     }
 
-    fn refresh_posterior(
+    fn refresh_variable_flooding(
         &self,
         channel: &[f32],
         variable: u32,
         workspace: &mut Workspace<F>,
     ) -> Result<(), DecodeError> {
+        self.recompute_var_sum(channel, variable, workspace);
+        self.refresh_posterior_from_sum(variable, workspace)?;
+        let edges = self
+            .graph
+            .topology()
+            .variable_edges(variable)
+            .expect("validated variable");
+        for &edge in edges {
+            self.refresh_edge_from_sum(variable, edge.get() as usize, workspace)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn refresh_edge_from_sum(
+        &self,
+        variable: u32,
+        edge_idx: usize,
+        workspace: &mut Workspace<F>,
+    ) -> Result<(), DecodeError> {
         let var_idx = variable as usize;
-        let range = var_idx * self.order..(var_idx + 1) * self.order;
-        aggregate_row(
-            &channel[range.clone()],
-            self.graph
-                .topology()
-                .variable_edges(variable)
-                .expect("validated variable"),
-            &workspace.check_message,
-            self.order,
-            None,
-            var_idx,
-            &mut workspace.aposteriori[range.clone()],
-        )?;
-        let decision_idx = argmax_normalized(&workspace.aposteriori[range]);
+        let order = self.order;
+        let vrange = var_idx * order..(var_idx + 1) * order;
+        let erange = edge_idx * order..(edge_idx + 1) * order;
+        let sum_slice = &workspace.var_sum[vrange.clone()];
+        let inf_slice = &workspace.var_inf_cnt[vrange];
+        let chk_slice = &workspace.check_message[erange.clone()];
+        let out_slice = &mut workspace.variable_message[erange];
+
+        for (((dst, &sum), &inf_cnt), &chk) in out_slice
+            .iter_mut()
+            .zip(sum_slice.iter())
+            .zip(inf_slice.iter())
+            .zip(chk_slice.iter())
+        {
+            *dst = if chk == f32::NEG_INFINITY {
+                if inf_cnt == 1 {
+                    sum as f32
+                } else {
+                    f32::NEG_INFINITY
+                }
+            } else if inf_cnt > 0 {
+                f32::NEG_INFINITY
+            } else {
+                (sum - f64::from(chk)) as f32
+            };
+        }
+        ops::normalize_log(out_slice).map_err(|err| map_metric_err(err, var_idx))
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn refresh_posterior_from_sum(
+        &self,
+        variable: u32,
+        workspace: &mut Workspace<F>,
+    ) -> Result<(), DecodeError> {
+        let var_idx = variable as usize;
+        let order = self.order;
+        let range = var_idx * order..(var_idx + 1) * order;
+        let sum_slice = &workspace.var_sum[range.clone()];
+        let inf_slice = &workspace.var_inf_cnt[range.clone()];
+        let post_slice = &mut workspace.aposteriori[range];
+
+        for ((dst, &sum), &inf_cnt) in post_slice
+            .iter_mut()
+            .zip(sum_slice.iter())
+            .zip(inf_slice.iter())
+        {
+            *dst = if inf_cnt > 0 {
+                f32::NEG_INFINITY
+            } else {
+                sum as f32
+            };
+        }
+        ops::normalize_log(post_slice).map_err(|err| map_metric_err(err, var_idx))?;
+        let decision_idx = argmax_normalized(post_slice);
         workspace.hard[var_idx] =
             Elem::<F>::from_index(decision_idx as u128).expect("decision index fits field order");
         Ok(())
@@ -460,28 +601,6 @@ fn validate_schedule(schedule: Schedule) -> Result<(), DecodeError> {
         return Err(DecodeError::InvalidScheduleSpan);
     }
     Ok(())
-}
-
-fn aggregate_row(
-    channel: &[f32],
-    edges: &[EdgeId],
-    check_message: &[f32],
-    order: usize,
-    excluded: Option<EdgeId>,
-    variable: usize,
-    output: &mut [f32],
-) -> Result<(), DecodeError> {
-    output.copy_from_slice(channel);
-    for &edge in edges {
-        if excluded == Some(edge) {
-            continue;
-        }
-        let base = (edge.get() as usize) * order;
-        for (dst, &src) in output.iter_mut().zip(&check_message[base..base + order]) {
-            *dst += src;
-        }
-    }
-    ops::normalize_log(output).map_err(|err| map_metric_err(err, variable))
 }
 
 #[inline]

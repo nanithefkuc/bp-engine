@@ -5,8 +5,8 @@ use bp_engine::nonbinary::{Algorithm, CheckPlan, CheckScratch, Decoder};
 use bp_engine::nonbinary::{extended_min_sum_check, sum_product_check};
 use bp_engine::{DecodeError, Schedule};
 #[cfg(feature = "internals")]
-use fgf::binary::{AES, Cantor, FanPaar4, Normal, RS};
-use fgf::binary::{Polynomial, Rijndael64};
+use fgf::binary::{AES, Cantor, FanPaar4, Normal};
+use fgf::binary::{Polynomial, RS, Rijndael64};
 use fgf::extension::Extension;
 use fgf::{Elem, Field, FieldElem, FiniteField};
 use fgraph::generate::{NeighborBuf, NeighborGen};
@@ -23,7 +23,6 @@ type Gf8 = FiniteField<2, 3, Polynomial<0xB>>;
 type Gf16Tower = FiniteField<2, 4, Extension<FanPaar4, 2>>;
 #[cfg(feature = "internals")]
 type Gf256Aes = FiniteField<2, 8, Polynomial<AES>>;
-#[cfg(feature = "internals")]
 type Gf256Rs = FiniteField<2, 8, Polynomial<RS>>;
 #[cfg(feature = "internals")]
 type Gf256Normal = FiniteField<2, 8, Normal<AES, 0x20>>;
@@ -600,5 +599,197 @@ fn nonbinary_getters_boundaries_and_oracle_edges() {
                 Elem::<Gf8>::from_index(1).unwrap()
             ]
         );
+    }
+}
+
+fn naive_dense_merge(
+    a: &[(usize, f32)],
+    b: &[(usize, f32)],
+    order: usize,
+    retained: usize,
+) -> Vec<(usize, f32)> {
+    let mut next = vec![f32::NEG_INFINITY; order];
+    for &(lsym, lscore) in a {
+        for &(rsym, rscore) in b {
+            let dst = lsym ^ rsym;
+            let s = lscore + rscore;
+            if s > next[dst] {
+                next[dst] = s;
+            }
+        }
+    }
+    let mut items: Vec<(usize, f32)> = next
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.is_finite())
+        .map(|(s, &v)| (s, if v == 0.0 { 0.0 } else { v }))
+        .collect();
+    items.sort_by(|x, y| y.1.total_cmp(&x.1).then_with(|| x.0.cmp(&y.0)));
+    items.truncate(retained);
+    items
+}
+
+fn naive_truncated_ems_check<F: fgf::binary::BinaryField>(
+    incoming: QaryView<'_, F>,
+    coefficients: &[Elem<F>],
+    retained: usize,
+) -> QarySlab<F> {
+    let degree = coefficients.len();
+    let order = usize::try_from(F::ORDER).unwrap();
+    let mut perms = Vec::with_capacity(degree * order);
+    for &c in coefficients {
+        for s in 0..order {
+            perms.push(c.mul(Elem::<F>::from_index(s as u128).unwrap()).to_index() as usize);
+        }
+    }
+    let mut sparse: Vec<Vec<(usize, f32)>> = Vec::with_capacity(degree);
+    for e in 0..degree {
+        let row = incoming.row(e).unwrap().as_slice();
+        let mut items: Vec<(usize, f32)> = row
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.is_finite())
+            .map(|(s, &v)| (s, if v == 0.0 { 0.0 } else { v }))
+            .collect();
+        items.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        items.truncate(retained);
+        let permuted: Vec<(usize, f32)> = items
+            .into_iter()
+            .map(|(s, v)| (perms[e * order + s], v))
+            .collect();
+        sparse.push(permuted);
+    }
+    let mut prefix: Vec<Vec<(usize, f32)>> = vec![Vec::new(); degree - 1];
+    prefix[0] = sparse[0].clone();
+    for j in 1..(degree - 1) {
+        prefix[j] = naive_dense_merge(&prefix[j - 1], &sparse[j], order, retained);
+    }
+    let mut suffix: Vec<Vec<(usize, f32)>> = vec![Vec::new(); degree - 1];
+    suffix[degree - 2] = sparse[degree - 1].clone();
+    for j in (1..(degree - 1)).rev() {
+        suffix[j - 1] = naive_dense_merge(&sparse[j], &suffix[j], order, retained);
+    }
+
+    let mut out = QarySlab::<F>::uniform(degree).unwrap();
+    for target in 0..degree {
+        let state = if target == 0 {
+            suffix[0].clone()
+        } else if target == degree - 1 {
+            prefix[degree - 2].clone()
+        } else {
+            naive_dense_merge(&prefix[target - 1], &suffix[target], order, retained)
+        };
+        let mut row_out = vec![f32::NEG_INFINITY; order];
+        let max_s = state[0].1;
+        let tperm = &perms[target * order..(target + 1) * order];
+        let mut inv = vec![0usize; order];
+        for (s, &p) in tperm.iter().enumerate() {
+            inv[p] = s;
+        }
+        for &(sym, score) in &state {
+            let n = score - max_s;
+            row_out[inv[sym]] = if n == 0.0 { 0.0 } else { n };
+        }
+        out.as_view_mut()
+            .set_row_log_likelihoods(target, &row_out)
+            .unwrap();
+    }
+    out
+}
+
+#[test]
+fn ems_prefix_suffix_bubble_check_matches_exact_truncated_oracle() {
+    let coeffs = [
+        Elem::<Gf256Rs>::from_index(1).unwrap(),
+        Elem::<Gf256Rs>::from_index(7).unwrap(),
+        Elem::<Gf256Rs>::from_index(19).unwrap(),
+        Elem::<Gf256Rs>::from_index(141).unwrap(),
+    ];
+    let mut slab = QarySlab::<Gf256Rs>::uniform(4).unwrap();
+    {
+        let mut vm = slab.as_view_mut();
+        for row in 0..4 {
+            let mut logs = vec![0.0f32; 256];
+            for (s, slot) in logs.iter_mut().enumerate() {
+                let rank = (s * 13 + row * 29 + 5) % 256;
+                *slot = -f32::from(rank as u16) * 0.0625
+                    - (f32::from(rank as u16) * 0.001_37 * (row as f32 + 1.0))
+                        .sin()
+                        .abs()
+                        * 0.01;
+            }
+            let max = logs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            for slot in &mut logs {
+                *slot -= max;
+            }
+            vm.set_row_log_likelihoods(row, &logs).unwrap();
+        }
+    }
+
+    // Covers na == 1 (retained=1), linear frontier (retained=16), and max-heap (retained=40).
+    for retained in [1usize, 16, 40] {
+        let plan =
+            CheckPlan::<Gf256Rs>::new(&coeffs, Algorithm::ExtendedMinSum { retained }).unwrap();
+        let mut scratch = CheckScratch::for_extended_min_sum::<Gf256Rs>(4).unwrap();
+        let mut actual = QarySlab::<Gf256Rs>::uniform(4).unwrap();
+        plan.update_into(slab.as_view(), actual.as_view_mut(), &mut scratch)
+            .unwrap();
+        let expected = naive_truncated_ems_check(slab.as_view(), &coeffs, retained);
+        for (idx, (&a, &b)) in actual
+            .as_slice()
+            .iter()
+            .zip(expected.as_slice())
+            .enumerate()
+        {
+            assert_eq!(
+                a.is_finite(),
+                b.is_finite(),
+                "ret={retained} idx={idx} (target={}, sym={}): actual={a} expected={b}",
+                idx / 256,
+                idx % 256
+            );
+            if a.is_finite() {
+                assert!((a - b).abs() < 1e-5, "ret={retained} idx={idx}: {a} vs {b}");
+            }
+        }
+    }
+
+    // Extreme finite negative rows and sparse -inf support inside EMS Decoder
+    // exercise drift recompute and inf_cnt tracking across all schedules.
+    let generator = WeightedRepetition {
+        c0: Elem::<Gf8>::from_index(3).unwrap(),
+        c1: Elem::<Gf8>::from_index(5).unwrap(),
+    };
+    let graph = WeightedTannerGraph::<Gf8>::from_generator(&generator, 3, 2).unwrap();
+    let mut extreme = QarySlab::<Gf8>::uniform(3).unwrap();
+    {
+        let mut vm = extreme.as_view_mut();
+        let mut row = vec![-2.0e6_f32; 8];
+        row[0] = 0.0;
+        for v in 0..3 {
+            vm.set_row_log_likelihoods(v, &row).unwrap();
+        }
+    }
+    let mut out = [Elem::<Gf8>::ZERO; 3];
+    for schedule in [
+        Schedule::Flooding,
+        Schedule::Layered,
+        Schedule::Shuffled,
+        Schedule::LayeredWindow { span: 1 },
+    ] {
+        let mut dec = Decoder::new(
+            &graph,
+            Algorithm::ExtendedMinSum { retained: 4 },
+            schedule,
+            3,
+        )
+        .unwrap();
+        dec.set_early_termination(false);
+        let mut ws = dec.workspace().unwrap();
+        let rep = dec
+            .decode_into(extreme.as_view(), &mut ws, &mut out)
+            .unwrap();
+        assert!(rep.converged);
+        assert_eq!(out, [Elem::<Gf8>::ZERO; 3]);
     }
 }

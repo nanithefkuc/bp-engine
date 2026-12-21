@@ -3,7 +3,7 @@
 use super::mixture::{
     CheckEnvelope, CheckScratch, CheckSlabViewMut, Gaussian, MAX_MIXTURE_COMPONENTS, MAX_VARIANCE,
     MIN_VARIANCE, MixtureConfig, MixtureSlabView, PrefixScratchMut, convolve_mixtures, round_away,
-    wrap_period, wrap_unit,
+    wrap_period_inv, wrap_unit,
 };
 use crate::DecodeError;
 use alloc::boxed::Box;
@@ -61,6 +61,11 @@ pub trait CheckNode: Debug {
 pub struct LinearPeriodicCheck {
     check_offsets: Box<[usize]>,
     weights: Box<[f64]>,
+    weight_sq: Box<[f64]>,
+    inv_weights: Box<[f64]>,
+    inv_weight_sq: Box<[f64]>,
+    abs_weights: Box<[f64]>,
+    periods: Box<[f64]>,
     pinned_zero: Box<[bool]>,
 }
 
@@ -116,6 +121,21 @@ impl LinearPeriodicCheck {
                 return Err(DecodeError::ZeroCoefficient { edge });
             }
         }
+        let mut weight_sq = alloc::vec::Vec::with_capacity(edge_count);
+        let mut inv_weights = alloc::vec::Vec::with_capacity(edge_count);
+        let mut inv_weight_sq = alloc::vec::Vec::with_capacity(edge_count);
+        let mut abs_weights = alloc::vec::Vec::with_capacity(edge_count);
+        let mut periods = alloc::vec::Vec::with_capacity(edge_count);
+        for &w in &*weights {
+            let h_sq = w * w;
+            let inv_h = 1.0 / w;
+            let abs_h = w.abs();
+            weight_sq.push(h_sq);
+            inv_weights.push(inv_h);
+            inv_weight_sq.push(1.0 / h_sq);
+            abs_weights.push(abs_h);
+            periods.push(1.0 / abs_h);
+        }
         let mut check_offsets = alloc::vec::Vec::with_capacity(check_count + 1);
         check_offsets.push(0);
         for check in 0..graph.check_count() {
@@ -125,6 +145,11 @@ impl LinearPeriodicCheck {
         Ok(Self {
             check_offsets: check_offsets.into_boxed_slice(),
             weights,
+            weight_sq: weight_sq.into_boxed_slice(),
+            inv_weights: inv_weights.into_boxed_slice(),
+            inv_weight_sq: inv_weight_sq.into_boxed_slice(),
+            abs_weights: abs_weights.into_boxed_slice(),
+            periods: periods.into_boxed_slice(),
             pinned_zero,
         })
     }
@@ -210,12 +235,11 @@ impl CheckNode for LinearPeriodicCheck {
         let check_weights = &self.weights[start..end];
 
         if degree == 1 {
-            let h0 = check_weights[0];
             let envelope = if pinned {
                 CheckEnvelope::Localized
             } else {
                 CheckEnvelope::Periodic {
-                    period: 1.0 / h0.abs(),
+                    period: self.periods[start],
                 }
             };
             let spike = [Gaussian::new_unchecked(1.0, 0.0, MIN_VARIANCE)];
@@ -234,7 +258,12 @@ impl CheckNode for LinearPeriodicCheck {
         } = scratch.prefix_parts_mut();
 
         // Scale each variable-to-check mixture by `h_j`.
-        for (j, &h_j) in check_weights.iter().enumerate() {
+        let check_weight_sq = &self.weight_sq[start..end];
+        let check_inv_weights = &self.inv_weights[start..end];
+        let check_inv_weight_sq = &self.inv_weight_sq[start..end];
+        let check_abs_weights = &self.abs_weights[start..end];
+        let check_periods = &self.periods[start..end];
+        for (j, (&h_j, &h_sq)) in check_weights.iter().zip(check_weight_sq).enumerate() {
             let view = inbox.get(j).ok_or(DecodeError::LengthMismatch {
                 got: j,
                 expected: degree,
@@ -243,7 +272,6 @@ impl CheckNode for LinearPeriodicCheck {
             let k = src.len();
             scaled_len[j] = u8::try_from(k).expect("k <= 16 fits u8");
             let dst = &mut scaled[j * stride..j * stride + k];
-            let h_sq = h_j * h_j;
             for (slot, g) in dst.iter_mut().zip(src) {
                 let raw_mu = h_j * g.mean;
                 let mu = if periodic { wrap_unit(raw_mu) } else { raw_mu };
@@ -291,7 +319,7 @@ impl CheckNode for LinearPeriodicCheck {
         // Combine and unscale each extrinsic outgoing message.
         let mut combined = [Gaussian::new_unchecked(1.0, 0.0, 1.0); MAX_MIXTURE_COMPONENTS];
         let mut unscaled = [Gaussian::new_unchecked(1.0, 0.0, 1.0); MAX_MIXTURE_COMPONENTS];
-        for (k, &h_k) in check_weights.iter().enumerate() {
+        for k in 0..degree {
             let comb_len = if k == 0 {
                 let l = usize::from(suffix_len[0]);
                 combined[..l].copy_from_slice(&suffix[0..l]);
@@ -316,21 +344,23 @@ impl CheckNode for LinearPeriodicCheck {
                 )
             };
 
-            let period_k = 1.0 / h_k.abs();
-            let h_sq = h_k * h_k;
+            let period_k = check_periods[k];
+            let inv_period_k = check_abs_weights[k];
+            let inv_h_k = check_inv_weights[k];
+            let inv_h_sq = check_inv_weight_sq[k];
             let envelope = if pinned {
                 CheckEnvelope::Localized
             } else {
                 CheckEnvelope::Periodic { period: period_k }
             };
             for (dst, g) in unscaled[..comb_len].iter_mut().zip(&combined[..comb_len]) {
-                let raw_nu = -g.mean / h_k;
+                let raw_nu = (-g.mean * inv_h_k) + 0.0;
                 let nu = if periodic {
-                    wrap_period(raw_nu, period_k)
+                    wrap_period_inv(raw_nu, period_k, inv_period_k)
                 } else {
                     raw_nu
                 };
-                let tau = (g.variance / h_sq).clamp(MIN_VARIANCE, MAX_VARIANCE);
+                let tau = (g.variance * inv_h_sq).clamp(MIN_VARIANCE, MAX_VARIANCE);
                 *dst = Gaussian::new_unchecked(g.weight, nu, tau);
             }
             outbox.set(k, envelope, &unscaled[..comb_len])?;

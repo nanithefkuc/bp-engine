@@ -9,8 +9,9 @@ use fgraph::topology::TannerGraph;
 use softmetric::llr::Llr;
 use softmetric::ops;
 
-const SIMD_CHECK_THRESHOLD: usize = 32;
 const NEG_F32_THRESHOLD: f64 = -f64::from_bits(0x3690_0000_0000_0000);
+const FUSED_INT_MAX_DEG: usize = 32;
+const FUSED_F32_MAX_DEG: usize = 16;
 
 struct DecodePlan {
     schedule: Schedule,
@@ -320,21 +321,13 @@ fn flooding_int<L: IntFast>(
     rule: SingleParityAlgorithm,
     ws: &mut Workspace<L>,
 ) {
-    let ms = min_sum_params(rule);
     let self_corrected = matches!(rule, SingleParityAlgorithm::SelfCorrectedMinSum { .. });
 
     for check in 0..graph.check_count() {
         let range = graph.check_edge_range(check).expect("validated check");
-        let deg = range.len();
         let dst = &mut ws.check_message[range.clone()];
         dst.copy_from_slice(&ws.variable_message[range]);
-        if let Some((norm, offset, _)) = ms
-            && deg < SIMD_CHECK_THRESHOLD
-        {
-            scalar_int_min_sum(dst, norm, offset);
-        } else {
-            run_min_sum_or_sp(dst, rule, &mut ws.sp_scratch);
-        }
+        run_min_sum_or_sp(dst, rule, &mut ws.sp_scratch);
     }
 
     for (var_idx, &ch) in ws.channel_cache.iter().enumerate() {
@@ -352,33 +345,6 @@ fn flooding_int<L: IntFast>(
             ws.variable_message[eidx] =
                 apply_sc_i32(self_corrected, ws.variable_message[eidx], next);
         }
-    }
-}
-
-#[inline]
-fn scalar_int_min_sum<L: IntFast>(messages: &mut [L], normalization: f32, offset: f32) {
-    let mut min1 = u32::MAX;
-    let mut min2 = u32::MAX;
-    let mut min_pos = 0usize;
-    let mut parity = false;
-    for (pos, &raw) in messages.iter().enumerate() {
-        let val = raw.to_i32();
-        parity ^= val < 0;
-        let mag = val.unsigned_abs();
-        if mag < min1 {
-            min2 = min1;
-            min1 = mag;
-            min_pos = pos;
-        } else if mag < min2 {
-            min2 = mag;
-        }
-    }
-    let m1 = adjusted_int_mag::<L>(min1, normalization, offset);
-    let m2 = adjusted_int_mag::<L>(min2, normalization, offset);
-    for (pos, slot) in messages.iter_mut().enumerate() {
-        let mag = if pos == min_pos { m2 } else { m1 };
-        let neg = parity ^ slot.is_negative();
-        *slot = L::from_mag_sign(mag, neg);
     }
 }
 
@@ -401,7 +367,7 @@ fn layered_int<L: IntFast>(
             let chk_msgs = &mut ws.check_message[range];
 
             if let Some((norm, offset, false)) = ms
-                && deg < SIMD_CHECK_THRESHOLD
+                && deg < FUSED_INT_MAX_DEG
             {
                 let mut min1 = u32::MAX;
                 let mut min2 = u32::MAX;
@@ -412,6 +378,7 @@ fn layered_int<L: IntFast>(
                     let var_idx = var as usize;
                     let ext = ws.fast_i32[var_idx] - old_msg.to_i32();
                     ws.fast_i32[var_idx] = ext;
+                    let _ = (edge_base, pos);
                     #[cfg(feature = "internals")]
                     {
                         ws.variable_message[edge_base + pos] = L::clamp_i32(ext);
@@ -558,59 +525,19 @@ fn adjust_f32_mag(mag: f32, normalization: f32, offset: f32) -> f32 {
     }
 }
 
-#[inline]
-fn scalar_f32_min_sum(messages: &mut [f32], normalization: f32, offset: f32) {
-    let mut min1_bits = f32::INFINITY.to_bits();
-    let mut min2_bits = f32::INFINITY.to_bits();
-    let mut min_pos = 0usize;
-    let mut parity_sign = 0u32;
-    for (pos, &val) in messages.iter().enumerate() {
-        let bits = val.to_bits();
-        parity_sign ^= bits & 0x8000_0000;
-        let mag_bits = bits & 0x7fff_ffff;
-        if mag_bits < min1_bits {
-            min2_bits = min1_bits;
-            min1_bits = mag_bits;
-            min_pos = pos;
-        } else if mag_bits < min2_bits {
-            min2_bits = mag_bits;
-        }
-    }
-    let m1_bits = adjust_f32_mag(f32::from_bits(min1_bits), normalization, offset).to_bits();
-    let m2_bits = adjust_f32_mag(f32::from_bits(min2_bits), normalization, offset).to_bits();
-    let m1_sign = if m1_bits == 0 { 0u32 } else { 0x8000_0000 };
-    let m2_sign = if m2_bits == 0 { 0u32 } else { 0x8000_0000 };
-    for (pos, slot) in messages.iter_mut().enumerate() {
-        let is_min = pos == min_pos;
-        let mag_bits = if is_min { m2_bits } else { m1_bits };
-        let s_mask = if is_min { m2_sign } else { m1_sign };
-        *slot = f32::from_bits(mag_bits | ((slot.to_bits() ^ parity_sign) & s_mask));
-    }
-}
-
 fn flooding_f32(graph: &TannerGraph, rule: SingleParityAlgorithm, ws: &mut Workspace<f32>) {
-    let ms = min_sum_params(rule);
     let self_corrected = matches!(rule, SingleParityAlgorithm::SelfCorrectedMinSum { .. });
     let bound = f64::from(<f32 as Llr>::MAX);
 
     for check in 0..graph.check_count() {
         let range = graph.check_edge_range(check).expect("validated check");
-        let deg = range.len();
         let dst = &mut ws.check_message[range.clone()];
         dst.copy_from_slice(&ws.variable_message[range]);
         match rule {
             SingleParityAlgorithm::SumProduct { scale } => {
                 spa_f32_check(dst, scale, &mut ws.sp_scratch);
             }
-            _ => {
-                if let Some((norm, offset, _)) = ms
-                    && deg < SIMD_CHECK_THRESHOLD
-                {
-                    scalar_f32_min_sum(dst, norm, offset);
-                } else {
-                    run_min_sum_or_sp(dst, rule, &mut ws.sp_scratch);
-                }
-            }
+            _ => run_min_sum_or_sp(dst, rule, &mut ws.sp_scratch),
         }
     }
 
@@ -663,7 +590,7 @@ fn layered_f32(
             let chk_msgs = &mut ws.check_message[range];
 
             if let Some((norm, offset, false)) = ms
-                && deg < SIMD_CHECK_THRESHOLD
+                && deg < FUSED_F32_MAX_DEG
             {
                 let inbox = &mut ws.check_scratch[..deg];
                 let mut min1 = f32::INFINITY;

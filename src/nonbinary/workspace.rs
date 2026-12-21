@@ -40,11 +40,21 @@ pub(crate) enum ScratchKind {
         row_buf: Box<[f32]>,
     },
     Ems {
-        state: Box<[f32]>,
-        next: Box<[f32]>,
-        selected_a: Box<[usize]>,
-        selected_b: Box<[usize]>,
+        sparse_in: Box<[(u32, f32)]>,
+        sparse_in_len: Box<[usize]>,
+        prefix: Box<[(u32, f32)]>,
+        prefix_len: Box<[usize]>,
+        suffix: Box<[(u32, f32)]>,
+        suffix_len: Box<[usize]>,
+        merged: Box<[(u32, f32)]>,
+        selected: Box<[usize]>,
         sort_scratch: Box<[usize]>,
+        seen_epoch: Box<[u32]>,
+        epoch: u32,
+        next_j: Box<[usize]>,
+        cand_score: Box<[f32]>,
+        cand_sym: Box<[u32]>,
+        heap: Box<[(f32, u32, usize)]>,
         row_buf: Box<[f32]>,
     },
 }
@@ -90,15 +100,28 @@ impl CheckScratch {
     /// limits or [`DecodeError::ReserveFailed`].
     pub fn for_extended_min_sum<F: BinaryField>(max_degree: usize) -> Result<Self, DecodeError> {
         let order = field_order::<F>()?;
+        let edge_slots = checked_geometry(max_degree, order)?;
+        let chain_len = max_degree.saturating_sub(1);
+        let chain_slots = checked_geometry(chain_len, order)?;
         Ok(Self {
             order,
             max_degree,
             kind: ScratchKind::Ems {
-                state: alloc_slice(order, f32::NEG_INFINITY)?,
-                next: alloc_slice(order, f32::NEG_INFINITY)?,
-                selected_a: alloc_slice(order, 0)?,
-                selected_b: alloc_slice(order, 0)?,
+                sparse_in: alloc_slice(edge_slots, (0, f32::NEG_INFINITY))?,
+                sparse_in_len: alloc_slice(max_degree, 0)?,
+                prefix: alloc_slice(chain_slots, (0, f32::NEG_INFINITY))?,
+                prefix_len: alloc_slice(chain_len, 0)?,
+                suffix: alloc_slice(chain_slots, (0, f32::NEG_INFINITY))?,
+                suffix_len: alloc_slice(chain_len, 0)?,
+                merged: alloc_slice(order, (0, f32::NEG_INFINITY))?,
+                selected: alloc_slice(order, 0)?,
                 sort_scratch: alloc_slice(order, 0)?,
+                seen_epoch: alloc_slice(order, 0)?,
+                epoch: 0,
+                next_j: alloc_slice(order, 0)?,
+                cand_score: alloc_slice(order, f32::NEG_INFINITY)?,
+                cand_sym: alloc_slice(order, 0)?,
+                heap: alloc_slice(order, (f32::NEG_INFINITY, 0, 0))?,
                 row_buf: alloc_slice(order, f32::NEG_INFINITY)?,
             },
         })
@@ -155,6 +178,8 @@ pub struct Workspace<F: BinaryField> {
     pub(crate) check_message: Box<[f32]>,
     pub(crate) variable_message: Box<[f32]>,
     pub(crate) aposteriori: Box<[f32]>,
+    pub(crate) var_sum: Box<[f64]>,
+    pub(crate) var_inf_cnt: Box<[u32]>,
     pub(crate) hard: Box<[Elem<F>]>,
     pub(crate) scratch: CheckScratch,
     pub(crate) valid_output: bool,
@@ -180,6 +205,8 @@ impl<F: BinaryField> Workspace<F> {
             check_message: alloc_slice(edge_geometry, 0.0)?,
             variable_message: alloc_slice(edge_geometry, 0.0)?,
             aposteriori: alloc_slice(variable_geometry, 0.0)?,
+            var_sum: alloc_slice(variable_geometry, 0.0)?,
+            var_inf_cnt: alloc_slice(variable_geometry, 0)?,
             hard: alloc_slice(variables, Elem::<F>::ZERO)?,
             scratch,
             valid_output: false,
@@ -191,6 +218,8 @@ impl<F: BinaryField> Workspace<F> {
         self.check_message.fill(0.0);
         self.variable_message.fill(0.0);
         self.aposteriori.fill(0.0);
+        self.var_sum.fill(0.0);
+        self.var_inf_cnt.fill(0);
         self.hard.fill(Elem::<F>::ZERO);
         self.valid_output = false;
     }

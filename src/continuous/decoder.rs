@@ -9,7 +9,6 @@ use super::mixture::{
 use super::workspace::Workspace;
 use crate::{DecodeError, DecodeReport, Schedule};
 use core::num::NonZeroU32;
-use fgraph::EdgeId;
 use fgraph::topology::TannerGraph;
 
 /// Immutable prepared continuous belief-propagation decoder borrowing a [`TannerGraph`].
@@ -357,7 +356,7 @@ impl<'g, C> Decoder<'g, C> {
             degree,
             &mut workspace.chk_msg[data_start..data_end],
             &mut workspace.chk_len[range.clone()],
-            &mut workspace.chk_env[range],
+            &mut workspace.chk_env[range.clone()],
         );
         self.check.update(
             check,
@@ -365,7 +364,17 @@ impl<'g, C> Decoder<'g, C> {
             inbox,
             &mut outbox,
             &mut workspace.check_scratch,
-        )
+        )?;
+        for e_idx in range {
+            if let CheckEnvelope::Periodic { period } = workspace.chk_env[e_idx]
+                && workspace.chk_cached_period[e_idx] != period
+            {
+                workspace.chk_cached_period[e_idx] = period;
+                workspace.chk_inv_period[e_idx] = 1.0 / period;
+                workspace.chk_neg_ln_period[e_idx] = -period.ln();
+            }
+        }
+        Ok(())
     }
 
     fn update_variable(
@@ -411,6 +420,10 @@ impl<'g, C> Decoder<'g, C> {
                 &[prior],
                 &workspace.chk_msg[chk_start..chk_start + chk_len],
                 workspace.chk_env[e_idx],
+                Some((
+                    workspace.chk_inv_period[e_idx],
+                    workspace.chk_neg_ln_period[e_idx],
+                )),
                 &self.config,
                 &mut workspace.check_scratch.log_raw,
                 &mut workspace.check_scratch.raw,
@@ -437,6 +450,10 @@ impl<'g, C> Decoder<'g, C> {
                 &workspace.var_prefix[prev_off..prev_off + prev_len],
                 &workspace.chk_msg[chk_off..chk_off + chk_len],
                 workspace.chk_env[e_idx],
+                Some((
+                    workspace.chk_inv_period[e_idx],
+                    workspace.chk_neg_ln_period[e_idx],
+                )),
                 &self.config,
                 log_raw,
                 raw_buf,
@@ -459,6 +476,10 @@ impl<'g, C> Decoder<'g, C> {
                 &workspace.var_suffix[prev_off..prev_off + prev_len],
                 &workspace.chk_msg[chk_off..chk_off + chk_len],
                 workspace.chk_env[e_idx],
+                Some((
+                    workspace.chk_inv_period[e_idx],
+                    workspace.chk_neg_ln_period[e_idx],
+                )),
                 &self.config,
                 log_raw,
                 raw_buf,
@@ -547,10 +568,8 @@ impl<'g, C> Decoder<'g, C> {
             }
             let epoch = workspace.epoch;
             for check in window_start..window_end {
-                if let Some(range) = self.graph.check_edge_range(check) {
-                    for edge_idx in range {
-                        let edge = EdgeId::new(u32::try_from(edge_idx).expect("edge fits u32"));
-                        let var = self.graph.edge_variable(edge).expect("validated edge");
+                if let Some(neighbors) = self.graph.check_neighbors(check) {
+                    for &var in neighbors {
                         let var_idx = var as usize;
                         if workspace.touched_epoch[var_idx] != epoch {
                             workspace.touched_epoch[var_idx] = epoch;
