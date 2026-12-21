@@ -4,6 +4,8 @@ Notable releases of `bp-engine` are indexed below.
 
 ## Unreleased
 
+## [0.1.1] - 2026-12-21
+
 ### Added
 
 - Opt-in `continuous` feature (`continuous = ["std"]`) adding
