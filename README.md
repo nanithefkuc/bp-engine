@@ -18,10 +18,10 @@ The minimum supported Rust version is `1.93` (edition `2024`).
 
 ```toml
 [dependencies]
-bp-engine = "=0.1.0"
-fgraph = "=0.1.0"
-softmetric = "=0.1.0"
-fgf = "=4.5.0"
+bp-engine = "0.1.0"
+fgraph = "0.1.0"
+softmetric = "0.1.0"
+fgf = "4.5.0"
 ```
 
 ### Features
@@ -31,7 +31,8 @@ fgf = "=4.5.0"
 | `std` | Yes | Runtime CPU detection via `fgf`, `fgraph`, and `softmetric` |
 | `simd` | Yes | Implies `std`; enables SIMD metric kernels in dependencies |
 | `simd512` | No | Implies `simd`; forwards AVX-512 feature opt-in to dependencies |
-| `parallel` | No | Implies `std`; enables Rayon-backed `decode_batch_par_into` |
+| `continuous` | No | Implies `std`; enables `bp_engine::continuous` Gaussian-mixture message passing |
+| `parallel` | No | Implies `std`; enables Rayon-backed parallel batch decoding |
 | `internals` | No | Visibility-only unstable verification and message-inspection helpers |
 
 ## Modules
@@ -41,6 +42,7 @@ fgf = "=4.5.0"
 | `bp_engine` | `DecodeError`, `Schedule` (`Flooding`, `Layered`, `Shuffled`, `LayeredWindow`), `DecodeReport` |
 | `bp_engine::binary` | Prepared `Decoder<'g, C>`, structurally reusable `Workspace<L>`, open `CheckNode<L>`, `SingleParity`, `SingleParityAlgorithm`, `OMS_BETA_*`, flat `decode_batch_into` / `decode_batch_par_into` |
 | `bp_engine::nonbinary` | Prepared `Decoder<'g, F: BinaryField>`, `Workspace<F>`, `Algorithm`, `CheckPlan<F>`, `CheckScratch`, `sum_product_check`, `extended_min_sum_check` |
+| `bp_engine::continuous` | *(feature `continuous`)* Prepared continuous GM-BP `Decoder<'g, C>`, `Workspace`, open `CheckNode` seam, `LinearPeriodicCheck`, `MixtureConfig`, `Gaussian`, `decode_batch_into` / `decode_batch_par_into` |
 
 ## Example
 

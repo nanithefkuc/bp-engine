@@ -69,6 +69,10 @@ pub enum DecodeError {
         /// Variable index at which propagation failed.
         variable: usize,
     },
+    /// A continuous belief-propagation noise variance was non-finite or non-positive.
+    InvalidNoiseVariance,
+    /// A continuous Gaussian-mixture configuration parameter was outside valid bounds.
+    InvalidMixtureConfig,
     /// Metric validation or slab error propagated from `softmetric`.
     Metric(MetricError),
 }
@@ -121,6 +125,15 @@ impl fmt::Display for DecodeError {
             }
             Self::NumericalFailure { variable } => {
                 write!(f, "non-finite q-ary message at variable {variable}")
+            }
+            Self::InvalidNoiseVariance => {
+                write!(
+                    f,
+                    "continuous belief-propagation noise variance must be finite and positive"
+                )
+            }
+            Self::InvalidMixtureConfig => {
+                write!(f, "invalid continuous Gaussian-mixture configuration")
             }
             Self::Metric(err) => write!(f, "metric error: {err}"),
         }

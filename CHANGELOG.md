@@ -4,6 +4,25 @@ Notable releases of `bp-engine` are indexed below.
 
 ## Unreleased
 
+### Added
+
+- Opt-in `continuous` feature (`continuous = ["std"]`) adding
+  `bp_engine::continuous` for parametric Gaussian-mixture belief propagation
+  over real-valued `fgraph::topology::TannerGraph` constraints (`Flooding`,
+  `Layered`, `Shuffled`, `LayeredWindow`), Runnalls KL moment-matching
+  reduction, `LinearPeriodicCheck` (periodic mod-1 and `pinned_zero` checks),
+  open `CheckNode` trait with explicit `check: u32` index for generalized
+  lattice checks, preallocated zero-allocation `Workspace`, and serial/parallel
+  batch helpers.
+- Added unit error variants `DecodeError::InvalidNoiseVariance` and
+  `DecodeError::InvalidMixtureConfig` preserving `Eq`.
+
+### Changed
+
+- Relaxed `fgf`, `fgraph`, `softmetric`, `rayon`, and `criterion` constraints
+  in `Cargo.toml` to SemVer caret floors (`4.5.0`, `0.1.0`, `0.1.0`, `1.12.0`,
+  `0.8`).
+
 ## [0.1.0] - 2026-12-14
 
 ### Added
