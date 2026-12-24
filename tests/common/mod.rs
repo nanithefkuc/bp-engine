@@ -60,27 +60,3 @@ pub fn wifi_rate_half() -> TannerGraph {
     let matrix = ExplicitMatrix::new(offsets, columns, (24 * WIFI_Z) as u64).unwrap();
     TannerGraph::from_explicit(&matrix).unwrap()
 }
-
-#[derive(Clone, Copy)]
-pub struct SplitMix64(pub u64);
-
-impl SplitMix64 {
-    pub fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
-
-    pub fn uniform(&mut self) -> f32 {
-        let value = (self.next() >> 40) as u32;
-        (value as f32 + 0.5) / 16_777_216.0
-    }
-
-    pub fn gaussian(&mut self) -> f32 {
-        let radius = (-2.0 * self.uniform().ln()).sqrt();
-        let angle = 2.0 * core::f32::consts::PI * self.uniform();
-        radius * angle.cos()
-    }
-}

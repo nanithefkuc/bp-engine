@@ -7,21 +7,23 @@ mod common;
 use bp_engine::Schedule;
 use bp_engine::binary::{Decoder, OMS_BETA_F32, OMS_BETA_I8, SingleParity};
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use softmetric::channel::awgn_llr_into;
 use softmetric::quantize::{I8_SCALE, UniformQuantizer};
 use std::hint::black_box;
+use wchannel::binary::Bits;
+use wchannel::observation::BiAwgn;
+use wchannel::rng::Seed;
 
 fn bench_wifi_binary_decode(c: &mut Criterion) {
     let graph = common::wifi_rate_half();
-    let mut rng = common::SplitMix64(0x9E37_79B9_7F4A_7C15);
     let var_count = graph.variable_count() as usize;
     let sigma = 0.65f32;
-    let variance = sigma * sigma;
-    let channel_f32: Vec<f32> = (0..var_count)
-        .map(|_| {
-            let received = 1.0 + sigma * rng.gaussian();
-            2.0 * received / variance
-        })
-        .collect();
+    let tx = vec![0u8; var_count];
+    let mut received = vec![0.0f32; var_count];
+    let mut ch = BiAwgn::new(Seed::new(0x9E37_79B9_7F4A_7C15).stream(0), sigma).unwrap();
+    ch.apply_into(Bits::unpacked(&tx), &mut received).unwrap();
+    let mut channel_f32 = vec![0.0f32; var_count];
+    awgn_llr_into(&received, ch.variance(), &mut channel_f32);
     let q8 = UniformQuantizer::<i8>::new(I8_SCALE);
     let mut channel_i8 = vec![0i8; var_count];
     q8.quantize_into(&channel_f32, &mut channel_i8);

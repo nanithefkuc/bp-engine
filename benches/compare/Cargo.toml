@@ -13,7 +13,8 @@ description = "Permissive competitor comparison harness and public-API baseline 
 bp-engine = { path = "../..", features = ["std", "simd", "simd512", "parallel"] }
 fgf = "=4.5.0"
 fgraph = "=0.1.0"
-softmetric = "=0.1.1"
+softmetric = "0.1.1"
+wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.1" }
 
 # Strictly permissive (MIT / Apache-2.0) competitors only.
 syndrome = "=0.6.1"

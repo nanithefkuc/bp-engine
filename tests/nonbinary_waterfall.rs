@@ -6,34 +6,14 @@ use fgraph::generate::{NeighborBuf, NeighborGen};
 use fgraph::topology::WeightedTannerGraph;
 use fgraph::weight::Weighted;
 use fgraph::{CheckId, GraphError, VarId};
+use softmetric::channel::awgn_llr_into;
 use softmetric::qary::QarySlab;
+use wchannel::binary::Bits;
+use wchannel::observation::BiAwgn;
+use wchannel::rng::{FrameAddress, Seed};
 
 type Gf256Aes = FiniteField<2, 8, Polynomial<AES>>;
 type Gf256Rs = FiniteField<2, 8, Polynomial<RS>>;
-
-#[derive(Clone, Copy)]
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
-
-    fn uniform(&mut self) -> f32 {
-        let value = (self.next() >> 40) as u32;
-        (value as f32 + 0.5) / 16_777_216.0
-    }
-
-    fn gaussian(&mut self) -> f32 {
-        let radius = (-2.0 * self.uniform().ln()).sqrt();
-        let angle = 2.0 * core::f32::consts::PI * self.uniform();
-        radius * angle.cos()
-    }
-}
 
 // Lab-STICC K=64-bit, N=16-symbol, dc=4 GF(256) topology:
 // https://labsticc.univ-ubs.fr/nb_ldpc/MatricesDir/GF256/K64/Dc4/1/
@@ -89,24 +69,28 @@ fn ber<F: BinaryField + HasGenerator>(eb_n0_db: f32, frames: usize) -> f64 {
     let mut hard = [Elem::<F>::ZERO; 16];
     let mut channel_slab = QarySlab::<F>::uniform(16).unwrap();
 
-    let eb_n0 = 10.0f32.powf(eb_n0_db / 10.0);
-    let variance = 1.0 / eb_n0;
-    let sigma = variance.sqrt();
+    let master = Seed::new(0x4e42_4c44_5043_4b00);
+    let tx_bits = [0u8; 16 * 8];
+    let mut rx_bits = [0.0f32; 16 * 8];
+    let mut bit_llrs = [0.0f32; 16 * 8];
     let mut errors = 0usize;
     let mut log_likelihoods = vec![0.0f32; 256];
 
     for frame in 0..frames {
-        let mut noise = SplitMix64(0x4e42_4c44_5043_4b00 ^ frame as u64);
+        let key = master.frame(FrameAddress {
+            link: 0,
+            frame: frame as u64,
+        });
+        let mut ch = BiAwgn::from_eb_n0_db(key, f64::from(eb_n0_db), 0.5).unwrap();
+        ch.apply_into(Bits::unpacked(&tx_bits), &mut rx_bits)
+            .unwrap();
+        awgn_llr_into(&rx_bits, ch.variance(), &mut bit_llrs);
         {
             let mut view_mut = channel_slab.as_view_mut();
             for var in 0..16 {
-                let mut bit_llrs = [0.0f32; 8];
-                for llr in &mut bit_llrs {
-                    let received = 1.0 + sigma * noise.gaussian();
-                    *llr = 2.0 * received / variance;
-                }
+                let var_llrs = &bit_llrs[var * 8..(var + 1) * 8];
                 for (symbol, value) in log_likelihoods.iter_mut().enumerate() {
-                    *value = bit_llrs
+                    *value = var_llrs
                         .iter()
                         .enumerate()
                         .filter(|&(bit, _)| symbol & (1 << bit) != 0)
@@ -134,7 +118,7 @@ fn lab_sticc_gf256_aes_and_rs_conventions_follow_published_waterfall() {
     let published = [0.183_630, 0.095_026, 0.022_572, 0.001_461];
 
     // Legacy 0x11B AES polynomial convention.
-    let measured_aes = [0.0, 1.0, 2.0, 3.0].map(|point| ber::<Gf256Aes>(point, 128));
+    let measured_aes = [0.0, 1.0, 2.0, 3.0].map(|point| ber::<Gf256Aes>(point, 512));
     assert!(
         measured_aes.windows(2).all(|pair| pair[1] < pair[0]),
         "AES 0x11B: {measured_aes:?}"
@@ -148,7 +132,7 @@ fn lab_sticc_gf256_aes_and_rs_conventions_follow_published_waterfall() {
 
     // Matched 0x11D Reed-Solomon polynomial convention (primitive generator 0x02).
     // Exact WHT SumProduct on 0x11D matches or improves on Lab-STICC's published EMS curve.
-    let measured_rs = [0.0, 1.0, 2.0, 3.0].map(|point| ber::<Gf256Rs>(point, 128));
+    let measured_rs = [0.0, 1.0, 2.0, 3.0].map(|point| ber::<Gf256Rs>(point, 512));
     assert!(
         measured_rs.windows(2).all(|pair| pair[1] < pair[0]),
         "RS 0x11D: {measured_rs:?}"

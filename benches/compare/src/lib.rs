@@ -16,10 +16,14 @@ use fgraph::{CheckId, GraphError, VarId};
 use ldpc_toolbox::decoder::arithmetic::Tanhf32;
 use ldpc_toolbox::decoder::{flooding, horizontal_layered};
 use ldpc_toolbox::sparse::SparseMatrix;
+use softmetric::channel::awgn_llr_into;
 use softmetric::qary::QarySlab;
 use softmetric::quantize::UniformQuantizer;
 use syndrome::qc_ldpc::QcLdpcDecoder;
 use syndrome::quantize::{QuantParams, quantize_llr_i16};
+use wchannel::binary::Bits;
+use wchannel::observation::BiAwgn;
+use wchannel::rng::{FrameAddress, Seed};
 
 pub const BP_ENGINE_VERSION: &str = env!("BP_ENGINE_VERSION");
 pub const AFF3CT_REVISION: &str = env!("AFF3CT_REVISION");
@@ -109,30 +113,6 @@ impl<F: BinaryField + HasGenerator> NeighborGen for LabSticcK64<F> {
 
     fn max_degree(&self) -> u32 {
         4
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut value = self.0;
-        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        value ^ (value >> 31)
-    }
-
-    fn uniform(&mut self) -> f32 {
-        let value = (self.next() >> 40) as u32;
-        (value as f32 + 0.5) / 16_777_216.0
-    }
-
-    fn gaussian(&mut self) -> f32 {
-        let radius = (-2.0 * self.uniform().ln()).sqrt();
-        let angle = 2.0 * core::f32::consts::PI * self.uniform();
-        radius * angle.cos()
     }
 }
 
@@ -369,7 +349,9 @@ pub struct WifiFrameSet {
 }
 
 pub fn make_wifi_frames(count: usize, seed_base: u64, sigma: f32) -> WifiFrameSet {
-    let variance = sigma * sigma;
+    let master = Seed::new(seed_base);
+    let tx = [0u8; WIFI_VARS];
+    let mut received = [0.0f32; WIFI_VARS];
     let q8 = UniformQuantizer::<i8>::new(WIFI_I8_SCALE);
     let mut f32_frames = Vec::with_capacity(count);
     let mut f64_frames = Vec::with_capacity(count);
@@ -378,19 +360,16 @@ pub fn make_wifi_frames(count: usize, seed_base: u64, sigma: f32) -> WifiFrameSe
     let mut aff_i8_frames = Vec::with_capacity(count);
 
     for idx in 0..count {
-        let mut rng = SplitMix64(seed_base ^ (idx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-        let mut f32_buf = Vec::with_capacity(WIFI_VARS);
-        let mut f64_buf = Vec::with_capacity(WIFI_VARS);
-        let mut init_errors = 0usize;
-        for _ in 0..WIFI_VARS {
-            let received = 1.0 + sigma * rng.gaussian();
-            let llr = 2.0 * received / variance;
-            if llr <= 0.0 {
-                init_errors += 1;
-            }
-            f32_buf.push(llr);
-            f64_buf.push(f64::from(llr));
-        }
+        let key = master.frame(FrameAddress {
+            link: 0,
+            frame: idx as u64,
+        });
+        let mut ch = BiAwgn::new(key, sigma).unwrap();
+        ch.apply_into(Bits::unpacked(&tx), &mut received).unwrap();
+        let mut f32_buf = vec![0.0f32; WIFI_VARS];
+        awgn_llr_into(&received, ch.variance(), &mut f32_buf);
+        let f64_buf: Vec<f64> = f32_buf.iter().map(|&v| f64::from(v)).collect();
+        let init_errors = f32_buf.iter().filter(|&&llr| llr <= 0.0).count();
         assert!(init_errors >= 4, "frame {idx} must need real BP iterations");
 
         let mut bp_i8 = vec![0i8; WIFI_VARS];
@@ -419,19 +398,20 @@ pub fn make_wifi_frames(count: usize, seed_base: u64, sigma: f32) -> WifiFrameSe
 }
 
 pub fn make_labsticc_frame(sigma: f32) -> QarySlab<Gf256Rs> {
-    let mut rng = SplitMix64(0x4E42_4C44_5043_4B11);
-    let variance = sigma * sigma;
+    let tx_bits = [0u8; 16 * 8];
+    let mut rx_bits = [0.0f32; 16 * 8];
+    let mut bit_llrs = [0.0f32; 16 * 8];
+    let mut ch = BiAwgn::new(Seed::new(0x4E42_4C44_5043_4B11).stream(1), sigma).unwrap();
+    ch.apply_into(Bits::unpacked(&tx_bits), &mut rx_bits)
+        .unwrap();
+    awgn_llr_into(&rx_bits, ch.variance(), &mut bit_llrs);
     let mut slab = QarySlab::<Gf256Rs>::uniform(16).unwrap();
     let mut log_likelihoods = vec![0.0f32; 256];
     let mut view = slab.as_view_mut();
     for var in 0..16 {
-        let mut bit_llrs = [0.0f32; 8];
-        for llr in &mut bit_llrs {
-            let received = 1.0 + sigma * rng.gaussian();
-            *llr = 2.0 * received / variance;
-        }
+        let var_llrs = &bit_llrs[var * 8..(var + 1) * 8];
         for (sym, slot) in log_likelihoods.iter_mut().enumerate() {
-            *slot = bit_llrs
+            *slot = var_llrs
                 .iter()
                 .enumerate()
                 .filter(|&(bit, _)| sym & (1 << bit) != 0)

@@ -4,6 +4,14 @@ Notable releases of `bp-engine` are indexed below.
 
 ## Unreleased
 
+### Changed
+
+- Migrated waterfall tests (`tests/waterfall.rs`, `tests/nonbinary_waterfall.rs`),
+  benchmarks (`benches/decode.rs`), and the competitor comparison harness
+  (`benches/compare`) off local `SplitMix64` Gaussian generators onto
+  `wchannel` `v0.2.1` (`BiAwgn`, frame-addressed CRN) per `U8`, relaxing
+  `benches/compare`'s `softmetric` constraint to a caret floor (`0.1.1`).
+
 ## [0.1.1] - 2026-12-21
 
 ### Added
