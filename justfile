@@ -87,6 +87,7 @@ validate CHECK="all":
             cargo check --example consumer_fit --no-default-features
             ;;
         coverage)
+            export CARGO_PROFILE_TEST_OPT_LEVEL=0
             cargo llvm-cov clean --workspace
             if grep -qw avx512vl /proc/cpuinfo 2>/dev/null; then
                 cov_features="--all-features"
