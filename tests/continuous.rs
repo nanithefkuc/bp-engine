@@ -888,3 +888,31 @@ fn continuous_shuffled_set_schedule_round_trip_matches_bit_exact() {
     assert_eq!(out_shuf2.map(f64::to_bits), out_ref.map(f64::to_bits));
     assert_eq!(snapshot_posteriors(&ws, 4), ref_post);
 }
+
+#[test]
+fn workspace_reset_clears_posterior_state() {
+    let matrix =
+        ExplicitMatrix::new(vec![0, 1, 3, 6, 9], vec![0, 0, 1, 0, 1, 2, 1, 2, 3], 4).unwrap();
+    let graph = TannerGraph::from_explicit(&matrix).unwrap();
+    let weights: Box<[f64]> = vec![1.0, -0.5, 1.0, 0.25, -0.5, 1.0, 0.25, 0.5, 1.0].into();
+    let pinned: Box<[bool]> = vec![false, false, false, true].into();
+    let rule = LinearPeriodicCheck::with_pinned_checks(&graph, weights, pinned).unwrap();
+    let obs = [1.06, -0.55, 0.44, -0.11];
+
+    let dec = Decoder::new(&graph, rule, Schedule::Flooding, 4).unwrap();
+    let mut ws = dec.workspace().unwrap();
+    let mut out1 = [0.0_f64; 4];
+    let rep1 = dec.decode_into(&obs, 0.04, &mut ws, &mut out1).unwrap();
+    assert!(ws.posterior(0).is_some());
+    let post1 = snapshot_posteriors(&ws, 4);
+
+    ws.reset();
+    assert!(ws.posterior(0).is_none());
+    assert!(ws.posterior(usize::MAX).is_none());
+
+    let mut out2 = [0.0_f64; 4];
+    let rep2 = dec.decode_into(&obs, 0.04, &mut ws, &mut out2).unwrap();
+    assert_eq!(rep2, rep1);
+    assert_eq!(out2.map(f64::to_bits), out1.map(f64::to_bits));
+    assert_eq!(snapshot_posteriors(&ws, 4), post1);
+}

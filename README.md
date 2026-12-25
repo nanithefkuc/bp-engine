@@ -18,7 +18,7 @@ The minimum supported Rust version is `1.93` (edition `2024`).
 
 ```toml
 [dependencies]
-bp-engine = "0.1.0"
+bp-engine = "0.1.2"
 fgraph = "0.1.0"
 softmetric = "0.1.0"
 fgf = "4.5.0"
