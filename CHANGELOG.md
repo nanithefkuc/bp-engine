@@ -4,6 +4,8 @@ Notable releases of `bp-engine` are indexed below.
 
 ## Unreleased
 
+## [0.1.2] - 2026-12-25
+
 ### Changed
 
 - Migrated waterfall tests (`tests/waterfall.rs`, `tests/nonbinary_waterfall.rs`),
