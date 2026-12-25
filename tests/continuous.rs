@@ -801,3 +801,90 @@ fn layered_window_matches_layered_at_span_1_and_covers_multimodal_localized() {
         .unwrap();
     assert!(rw2.converged);
 }
+
+fn snapshot_posteriors(
+    ws: &bp_engine::continuous::Workspace,
+    vars: usize,
+) -> Vec<Vec<(u64, u64, u64)>> {
+    (0..vars)
+        .map(|v| {
+            ws.posterior(v)
+                .unwrap()
+                .as_slice()
+                .iter()
+                .map(|g| {
+                    (
+                        g.weight().to_bits(),
+                        g.mean().to_bits(),
+                        g.variance().to_bits(),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn continuous_shuffled_set_schedule_round_trip_matches_bit_exact() {
+    let matrix =
+        ExplicitMatrix::new(vec![0, 1, 3, 6, 9], vec![0, 0, 1, 0, 1, 2, 1, 2, 3], 4).unwrap();
+    let graph = TannerGraph::from_explicit(&matrix).unwrap();
+    let weights: Box<[f64]> = vec![1.0, -0.5, 1.0, 0.25, -0.5, 1.0, 0.25, 0.5, 1.0].into();
+    let pinned: Box<[bool]> = vec![false, false, false, true].into();
+    let rule = LinearPeriodicCheck::with_pinned_checks(&graph, weights, pinned).unwrap();
+    let obs = [1.06, -0.55, 0.44, -0.11];
+
+    let mut fresh_shuf = Decoder::new(&graph, rule.clone(), Schedule::Shuffled, 4).unwrap();
+    fresh_shuf.set_early_termination(false);
+    let mut ws_ref = fresh_shuf.workspace().unwrap();
+    let mut out_ref = [0.0_f64; 4];
+    let rep_ref = fresh_shuf
+        .decode_into(&obs, 0.04, &mut ws_ref, &mut out_ref)
+        .unwrap();
+    let ref_post = snapshot_posteriors(&ws_ref, 4);
+
+    let mut dec = Decoder::new(&graph, rule, Schedule::Flooding, 4).unwrap();
+    dec.set_early_termination(false);
+    let mut ws = dec.workspace().unwrap();
+    let mut out_flood = [0.0_f64; 4];
+    let rep_flood = dec
+        .decode_into(&obs, 0.04, &mut ws, &mut out_flood)
+        .unwrap();
+    let flood_post = snapshot_posteriors(&ws, 4);
+
+    assert_eq!(
+        dec.set_schedule(Schedule::LayeredWindow { span: 0 }),
+        Err(DecodeError::InvalidScheduleSpan)
+    );
+    assert_eq!(dec.schedule(), Schedule::Flooding);
+
+    // Flooding -> Shuffled
+    dec.set_schedule(Schedule::Shuffled).unwrap();
+    let mut out_shuf1 = [0.0_f64; 4];
+    let rep_shuf1 = dec
+        .decode_into(&obs, 0.04, &mut ws, &mut out_shuf1)
+        .unwrap();
+    assert_eq!(rep_shuf1, rep_ref);
+    assert_eq!(out_shuf1.map(f64::to_bits), out_ref.map(f64::to_bits));
+    assert_eq!(snapshot_posteriors(&ws, 4), ref_post);
+
+    // Shuffled -> Flooding
+    dec.set_schedule(Schedule::Flooding).unwrap();
+    let mut out_flood2 = [0.0_f64; 4];
+    let rep_flood2 = dec
+        .decode_into(&obs, 0.04, &mut ws, &mut out_flood2)
+        .unwrap();
+    assert_eq!(rep_flood2, rep_flood);
+    assert_eq!(out_flood2.map(f64::to_bits), out_flood.map(f64::to_bits));
+    assert_eq!(snapshot_posteriors(&ws, 4), flood_post);
+
+    // Flooding -> Shuffled again (reuses cached lookup table)
+    dec.set_schedule(Schedule::Shuffled).unwrap();
+    let mut out_shuf2 = [0.0_f64; 4];
+    let rep_shuf2 = dec
+        .decode_into(&obs, 0.04, &mut ws, &mut out_shuf2)
+        .unwrap();
+    assert_eq!(rep_shuf2, rep_ref);
+    assert_eq!(out_shuf2.map(f64::to_bits), out_ref.map(f64::to_bits));
+    assert_eq!(snapshot_posteriors(&ws, 4), ref_post);
+}

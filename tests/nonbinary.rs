@@ -793,3 +793,170 @@ fn ems_prefix_suffix_bubble_check_matches_exact_truncated_oracle() {
         assert_eq!(out, [Elem::<Gf8>::ZERO; 3]);
     }
 }
+
+struct InterleavedThreeCheck;
+
+impl NeighborGen for InterleavedThreeCheck {
+    type Weight = Weighted<Gf8>;
+
+    fn neighbors(
+        &self,
+        check: CheckId,
+        out: &mut NeighborBuf<Self::Weight>,
+    ) -> Result<(), GraphError> {
+        out.clear();
+        match check.get() {
+            0 => {
+                out.push(
+                    VarId::new(0),
+                    Weighted::new(Elem::<Gf8>::from_index(3).unwrap()).unwrap(),
+                );
+                out.push(
+                    VarId::new(2),
+                    Weighted::new(Elem::<Gf8>::from_index(5).unwrap()).unwrap(),
+                );
+            }
+            1 => {
+                out.push(
+                    VarId::new(1),
+                    Weighted::new(Elem::<Gf8>::from_index(2).unwrap()).unwrap(),
+                );
+                out.push(
+                    VarId::new(2),
+                    Weighted::new(Elem::<Gf8>::from_index(7).unwrap()).unwrap(),
+                );
+            }
+            2 => {
+                out.push(VarId::new(0), Weighted::new(Elem::<Gf8>::ONE).unwrap());
+                out.push(
+                    VarId::new(1),
+                    Weighted::new(Elem::<Gf8>::from_index(6).unwrap()).unwrap(),
+                );
+            }
+            other => {
+                return Err(GraphError::CheckOutOfRange {
+                    check: other,
+                    rows: 3,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn max_degree(&self) -> u32 {
+        2
+    }
+}
+
+#[test]
+fn nonbinary_shuffled_set_schedule_round_trip_matches_bit_exact() {
+    let graph = WeightedTannerGraph::<Gf8>::from_generator(&InterleavedThreeCheck, 3, 3).unwrap();
+    let mut ch = QarySlab::<Gf8>::uniform(3).unwrap();
+    {
+        let mut vm = ch.as_view_mut();
+        for row in 0..3 {
+            let mut logs = [0.0f32; 8];
+            for (sym, slot) in logs.iter_mut().enumerate() {
+                *slot = -(((sym * 5 + row * 3) % 8) as f32) * 0.35;
+            }
+            let max = logs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            for slot in &mut logs {
+                *slot -= max;
+            }
+            vm.set_row_log_likelihoods(row, &logs).unwrap();
+        }
+    }
+
+    for alg in [
+        Algorithm::SumProduct,
+        Algorithm::ExtendedMinSum { retained: 5 },
+    ] {
+        let mut fresh_shuf = Decoder::new(&graph, alg, Schedule::Shuffled, 3).unwrap();
+        fresh_shuf.set_early_termination(false);
+        let mut ws_ref = fresh_shuf.workspace().unwrap();
+        let mut out_ref = [Elem::<Gf8>::ZERO; 3];
+        let rep_ref = fresh_shuf
+            .decode_into(ch.as_view(), &mut ws_ref, &mut out_ref)
+            .unwrap();
+        let ref_bits: Vec<u32> = ws_ref
+            .aposteriori()
+            .unwrap()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+
+        let mut dec = Decoder::new(&graph, alg, Schedule::Flooding, 3).unwrap();
+        dec.set_early_termination(false);
+        let mut ws = dec.workspace().unwrap();
+        let mut out_flood = [Elem::<Gf8>::ZERO; 3];
+        let rep_flood = dec
+            .decode_into(ch.as_view(), &mut ws, &mut out_flood)
+            .unwrap();
+        let flood_bits: Vec<u32> = ws
+            .aposteriori()
+            .unwrap()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+
+        // Invalid span leaves schedule unchanged.
+        assert_eq!(
+            dec.set_schedule(Schedule::LayeredWindow { span: 0 }),
+            Err(DecodeError::InvalidScheduleSpan)
+        );
+        assert_eq!(dec.schedule(), Schedule::Flooding);
+
+        // Flooding -> Shuffled
+        dec.set_schedule(Schedule::Shuffled).unwrap();
+        let mut out_shuf1 = [Elem::<Gf8>::ZERO; 3];
+        let rep_shuf1 = dec
+            .decode_into(ch.as_view(), &mut ws, &mut out_shuf1)
+            .unwrap();
+        let shuf1_bits: Vec<u32> = ws
+            .aposteriori()
+            .unwrap()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(rep_shuf1, rep_ref);
+        assert_eq!(out_shuf1, out_ref);
+        assert_eq!(shuf1_bits, ref_bits);
+
+        // Shuffled -> Flooding
+        dec.set_schedule(Schedule::Flooding).unwrap();
+        let mut out_flood2 = [Elem::<Gf8>::ZERO; 3];
+        let rep_flood2 = dec
+            .decode_into(ch.as_view(), &mut ws, &mut out_flood2)
+            .unwrap();
+        let flood2_bits: Vec<u32> = ws
+            .aposteriori()
+            .unwrap()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(rep_flood2, rep_flood);
+        assert_eq!(out_flood2, out_flood);
+        assert_eq!(flood2_bits, flood_bits);
+
+        // Flooding -> Shuffled again (reuses cached lookup table)
+        dec.set_schedule(Schedule::Shuffled).unwrap();
+        let mut out_shuf2 = [Elem::<Gf8>::ZERO; 3];
+        let rep_shuf2 = dec
+            .decode_into(ch.as_view(), &mut ws, &mut out_shuf2)
+            .unwrap();
+        let shuf2_bits: Vec<u32> = ws
+            .aposteriori()
+            .unwrap()
+            .as_slice()
+            .iter()
+            .map(|v| v.to_bits())
+            .collect();
+        assert_eq!(rep_shuf2, rep_ref);
+        assert_eq!(out_shuf2, out_ref);
+        assert_eq!(shuf2_bits, ref_bits);
+    }
+}

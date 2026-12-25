@@ -3,6 +3,7 @@
 use super::check::{CheckShape, build_permutations, update_check_with_sink, validate_algorithm};
 use super::workspace::{Algorithm, ScratchKind, Workspace, checked_geometry, field_order};
 use crate::error::map_metric_err;
+use crate::schedule::build_shuffled_var_check;
 use crate::{DecodeError, DecodeReport, Schedule};
 use alloc::boxed::Box;
 use fgf::binary::BinaryField;
@@ -26,6 +27,7 @@ pub struct Decoder<'g, F: BinaryField> {
     order: usize,
     permutations: Box<[u32]>,
     inv_permutations: Box<[u32]>,
+    shuffled_var_check: Option<Box<[u32]>>,
 }
 
 impl<'g, F: BinaryField> Decoder<'g, F> {
@@ -61,6 +63,12 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
             with_inv,
         )?;
 
+        let shuffled_var_check = if matches!(schedule, Schedule::Shuffled) {
+            Some(build_shuffled_var_check(graph.topology())?)
+        } else {
+            None
+        };
+
         Ok(Self {
             graph,
             algorithm,
@@ -70,6 +78,7 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
             order,
             permutations,
             inv_permutations,
+            shuffled_var_check,
         })
     }
 
@@ -140,9 +149,14 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError::InvalidScheduleSpan`] if `span == 0`.
+    /// Returns [`DecodeError::InvalidScheduleSpan`] if `span == 0`, or
+    /// [`DecodeError::ReserveFailed`] if [`Schedule::Shuffled`] lookup allocation
+    /// fails.
     pub fn set_schedule(&mut self, schedule: Schedule) -> Result<(), DecodeError> {
         validate_schedule(schedule)?;
+        if matches!(schedule, Schedule::Shuffled) && self.shuffled_var_check.is_none() {
+            self.shuffled_var_check = Some(build_shuffled_var_check(self.graph.topology())?);
+        }
         self.schedule = schedule;
         Ok(())
     }
@@ -327,14 +341,20 @@ impl<'g, F: BinaryField> Decoder<'g, F> {
         workspace: &mut Workspace<F>,
     ) -> Result<(), DecodeError> {
         let topo = self.graph.topology();
+        let var_check = self
+            .shuffled_var_check
+            .as_deref()
+            .expect("shuffled schedule initializes var-check lookup");
+        let mut edge_pos = 0usize;
         for var in 0..topo.variable_count() {
             self.refresh_posterior_from_sum(var, workspace)?;
             let var_edges = topo.variable_edges(var).expect("validated variable");
             for &edge in var_edges {
                 self.refresh_edge_from_sum(var, edge.get() as usize, workspace)?;
             }
-            for &edge in var_edges {
-                let check = topo.edge_check(edge).expect("validated edge");
+            let checks = &var_check[edge_pos..edge_pos + var_edges.len()];
+            edge_pos += var_edges.len();
+            for &check in checks {
                 self.update_check(channel, check, workspace, true)?;
                 let neighbors = topo.check_neighbors(check).expect("validated check");
                 for &affected in neighbors {

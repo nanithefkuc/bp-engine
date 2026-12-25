@@ -311,3 +311,86 @@ fn continuous_schedules_and_batch_allocate_nothing_on_calling_thread() {
         "continuous batch decode allocated"
     );
 }
+
+#[test]
+fn set_schedule_shuffled_reuse_allocates_nothing() {
+    // Binary
+    let matrix = ExplicitMatrix::new(vec![0, 3, 6, 9], vec![0, 1, 2, 2, 3, 4, 0, 4, 5], 6).unwrap();
+    let graph = TannerGraph::from_explicit(&matrix).unwrap();
+    let mut bdec = Decoder::new(
+        &graph,
+        SingleParity::offset_min_sum(OMS_BETA_I8),
+        Schedule::Flooding,
+        6,
+    )
+    .unwrap();
+    bdec.set_early_termination(false);
+    let mut bws = bdec.workspace::<i8>().unwrap();
+    let mut bout = [0u8; 6];
+    let bch = [12i8, -3, 7, 16, -6, 10];
+    bdec.set_schedule(Schedule::Shuffled).unwrap();
+    bdec.set_schedule(Schedule::Flooding).unwrap();
+    let start = alloc_count();
+    bdec.set_schedule(Schedule::Shuffled).unwrap();
+    black_box(
+        bdec.decode_into(black_box(&bch), &mut bws, &mut bout)
+            .unwrap(),
+    );
+    assert_eq!(alloc_count() - start, 0, "binary Shuffled reuse allocated");
+
+    // Non-binary
+    let nb_graph = WeightedTannerGraph::<Gf256>::from_generator(&WeightedRepetition, 3, 2).unwrap();
+    let mut nb_ch = QarySlab::<Gf256>::uniform(3).unwrap();
+    {
+        let mut vm = nb_ch.as_view_mut();
+        let mut logs = vec![-3.0f32; 256];
+        logs[0] = 0.0;
+        for row in 0..3 {
+            vm.set_row_log_likelihoods(row, &logs).unwrap();
+        }
+    }
+    let mut ndec =
+        NonBinaryDecoder::new(&nb_graph, Algorithm::SumProduct, Schedule::Flooding, 4).unwrap();
+    ndec.set_early_termination(false);
+    let mut nws = ndec.workspace().unwrap();
+    let mut nout = [Elem::<Gf256>::ZERO; 3];
+    ndec.set_schedule(Schedule::Shuffled).unwrap();
+    ndec.set_schedule(Schedule::Flooding).unwrap();
+    let start = alloc_count();
+    ndec.set_schedule(Schedule::Shuffled).unwrap();
+    black_box(
+        ndec.decode_into(black_box(nb_ch.as_view()), &mut nws, &mut nout)
+            .unwrap(),
+    );
+    assert_eq!(
+        alloc_count() - start,
+        0,
+        "nonbinary Shuffled reuse allocated"
+    );
+
+    // Continuous
+    #[cfg(feature = "continuous")]
+    {
+        let weights: Box<[f64]> =
+            vec![1.0, -0.5, 0.4, 0.5, 1.0, -0.4, -0.4, 0.5, 1.0].into_boxed_slice();
+        let check = LinearPeriodicCheck::new(&graph, weights).unwrap();
+        let mut cdec = ContinuousDecoder::new(&graph, check, Schedule::Flooding, 4).unwrap();
+        cdec.set_early_termination(false);
+        let mut cws = cdec.workspace().unwrap();
+        let obs = [0.1, -0.9, 1.05, 0.05, -0.95, 0.88];
+        let mut cout = [0.0_f64; 6];
+        cdec.set_schedule(Schedule::Shuffled).unwrap();
+        cdec.set_schedule(Schedule::Flooding).unwrap();
+        let start = alloc_count();
+        cdec.set_schedule(Schedule::Shuffled).unwrap();
+        black_box(
+            cdec.decode_into(black_box(&obs), 0.04, &mut cws, &mut cout)
+                .unwrap(),
+        );
+        assert_eq!(
+            alloc_count() - start,
+            0,
+            "continuous Shuffled reuse allocated"
+        );
+    }
+}

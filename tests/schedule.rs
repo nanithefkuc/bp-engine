@@ -288,3 +288,69 @@ fn fast_path_matches_evidence_oracle_across_types_rules_and_high_degree() {
         );
     }
 }
+
+#[test]
+fn shuffled_set_schedule_round_trip_and_empty_graph() {
+    let graph = coupled_chain();
+    let channel: [i8; 10] = [55, 42, -12, 38, 50, 44, -9, 41, 48, 52];
+
+    for check in [
+        SingleParity::offset_min_sum(1.0),
+        SingleParity::self_corrected_min_sum(1.0),
+        SingleParity::sum_product(),
+    ] {
+        let mut fresh_shuffled = Decoder::new(&graph, check, Schedule::Shuffled, 4).unwrap();
+        fresh_shuffled.set_early_termination(false);
+        let mut ws_ref = fresh_shuffled.workspace::<i8>().unwrap();
+        let mut out_ref = [0u8; 10];
+        let rep_ref = fresh_shuffled
+            .decode_into(&channel, &mut ws_ref, &mut out_ref)
+            .unwrap();
+        let expected_shuffled = oracle_decode(&graph, &channel, &check, Schedule::Shuffled, 4);
+        assert_eq!(ws_ref.aposteriori().unwrap(), expected_shuffled.as_slice());
+
+        let mut dec = Decoder::new(&graph, check, Schedule::Flooding, 4).unwrap();
+        dec.set_early_termination(false);
+        let mut ws = dec.workspace::<i8>().unwrap();
+        let mut out_flood = [0u8; 10];
+        let rep_flood = dec.decode_into(&channel, &mut ws, &mut out_flood).unwrap();
+        let post_flood = ws.aposteriori().unwrap().to_vec();
+
+        // Flooding -> Shuffled
+        dec.set_schedule(Schedule::Shuffled).unwrap();
+        let mut out_shuf1 = [0u8; 10];
+        let rep_shuf1 = dec.decode_into(&channel, &mut ws, &mut out_shuf1).unwrap();
+        assert_eq!(rep_shuf1, rep_ref);
+        assert_eq!(out_shuf1, out_ref);
+        assert_eq!(ws.aposteriori().unwrap(), expected_shuffled.as_slice());
+
+        // Shuffled -> Flooding
+        dec.set_schedule(Schedule::Flooding).unwrap();
+        let mut out_flood2 = [0u8; 10];
+        let rep_flood2 = dec.decode_into(&channel, &mut ws, &mut out_flood2).unwrap();
+        assert_eq!(rep_flood2, rep_flood);
+        assert_eq!(out_flood2, out_flood);
+        assert_eq!(ws.aposteriori().unwrap(), post_flood.as_slice());
+
+        // Flooding -> Shuffled again (reuses cached lookup table)
+        dec.set_schedule(Schedule::Shuffled).unwrap();
+        let mut out_shuf2 = [0u8; 10];
+        let rep_shuf2 = dec.decode_into(&channel, &mut ws, &mut out_shuf2).unwrap();
+        assert_eq!(rep_shuf2, rep_ref);
+        assert_eq!(out_shuf2, out_ref);
+        assert_eq!(ws.aposteriori().unwrap(), expected_shuffled.as_slice());
+    }
+
+    // Empty graph (edge_count == 0) initializes shuffled lookup without allocating.
+    let empty = TannerGraph::from_csr(2, &[0], &[]).unwrap();
+    let mut dec_empty =
+        Decoder::new(&empty, SingleParity::min_sum(), Schedule::Shuffled, 2).unwrap();
+    dec_empty.set_early_termination(false);
+    let mut ws_empty = dec_empty.workspace::<f32>().unwrap();
+    let mut out_empty = [0u8; 2];
+    let rep_empty = dec_empty
+        .decode_into(&[1.0, -1.0], &mut ws_empty, &mut out_empty)
+        .unwrap();
+    assert!(rep_empty.converged);
+    assert_eq!(out_empty, [0, 1]);
+}
