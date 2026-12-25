@@ -11,6 +11,10 @@ Notable releases of `bp-engine` are indexed below.
   (`benches/compare`) off local `SplitMix64` Gaussian generators onto
   `wchannel` `v0.2.1` (`BiAwgn`, frame-addressed CRN) per `U8`, relaxing
   `benches/compare`'s `softmetric` constraint to a caret floor (`0.1.1`).
+- Precomputed flat variable-to-check edge maps for shuffled belief-propagation
+  schedules across binary, non-binary, and continuous decoders to eliminate
+  repeated CSR boundary binary searches during iterations.
+  [#9](https://github.com/nanithefkuc/bp-engine/issues/9).
 
 ## [0.1.1] - 2026-12-21
 

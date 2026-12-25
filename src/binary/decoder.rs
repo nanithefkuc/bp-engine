@@ -1,7 +1,9 @@
 //! Immutable binary belief-propagation decoder plan over `TannerGraph`.
 
 use super::{CheckNode, Workspace, fast};
+use crate::schedule::build_shuffled_var_check;
 use crate::{DecodeError, DecodeReport, Schedule};
+use alloc::boxed::Box;
 use core::num::NonZeroU32;
 use fgraph::EdgeId;
 use fgraph::topology::TannerGraph;
@@ -21,6 +23,7 @@ pub struct Decoder<'g, C> {
     early_termination: bool,
     syndrome_cadence: NonZeroU32,
     has_deg1_check: bool,
+    shuffled_var_check: Option<Box<[u32]>>,
 }
 
 impl<'g, C> Decoder<'g, C> {
@@ -29,7 +32,9 @@ impl<'g, C> Decoder<'g, C> {
     /// # Errors
     ///
     /// Returns [`DecodeError::InvalidScheduleSpan`] if `schedule` is
-    /// [`Schedule::LayeredWindow`] with `span == 0`.
+    /// [`Schedule::LayeredWindow`] with `span == 0`, or
+    /// [`DecodeError::ReserveFailed`] if [`Schedule::Shuffled`] lookup allocation
+    /// fails.
     pub fn new(
         graph: &'g TannerGraph,
         check: C,
@@ -42,6 +47,11 @@ impl<'g, C> Decoder<'g, C> {
                 .check_edge_range(check_idx)
                 .is_some_and(|r| r.len() <= 1)
         });
+        let shuffled_var_check = if matches!(schedule, Schedule::Shuffled) {
+            Some(build_shuffled_var_check(graph)?)
+        } else {
+            None
+        };
         Ok(Self {
             graph,
             check,
@@ -50,6 +60,7 @@ impl<'g, C> Decoder<'g, C> {
             early_termination: true,
             syndrome_cadence: NonZeroU32::new(2).unwrap_or(NonZeroU32::MIN),
             has_deg1_check,
+            shuffled_var_check,
         })
     }
 
@@ -123,9 +134,14 @@ impl<'g, C> Decoder<'g, C> {
     ///
     /// # Errors
     ///
-    /// Returns [`DecodeError::InvalidScheduleSpan`] if `span == 0`.
+    /// Returns [`DecodeError::InvalidScheduleSpan`] if `span == 0`, or
+    /// [`DecodeError::ReserveFailed`] if [`Schedule::Shuffled`] lookup allocation
+    /// fails.
     pub fn set_schedule(&mut self, schedule: Schedule) -> Result<(), DecodeError> {
         validate_schedule(schedule)?;
+        if matches!(schedule, Schedule::Shuffled) && self.shuffled_var_check.is_none() {
+            self.shuffled_var_check = Some(build_shuffled_var_check(self.graph)?);
+        }
         self.schedule = schedule;
         Ok(())
     }
@@ -432,6 +448,11 @@ impl<'g, C> Decoder<'g, C> {
         C: CheckNode<L>,
     {
         let self_corrected = self.check.self_corrected();
+        let var_check = self
+            .shuffled_var_check
+            .as_deref()
+            .expect("shuffled schedule initializes var-check lookup");
+        let mut edge_pos = 0usize;
         for var in 0..self.graph.variable_count() {
             let var_idx = var as usize;
             if workspace.pos_inf[var_idx] > 0 && workspace.neg_inf[var_idx] > 0 {
@@ -449,8 +470,9 @@ impl<'g, C> Decoder<'g, C> {
                 );
             }
 
-            for &edge in edges {
-                let check = self.graph.edge_check(edge).expect("validated edge");
+            let checks = &var_check[edge_pos..edge_pos + edges.len()];
+            edge_pos += edges.len();
+            for &check in checks {
                 let range = self.graph.check_edge_range(check).expect("validated check");
                 let degree = range.len();
                 let inbox = &mut workspace.check_scratch[..degree];
